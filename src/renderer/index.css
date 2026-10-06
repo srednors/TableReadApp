@@ -1,0 +1,86 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  body {
+    @apply bg-script-bg text-script-text;
+    user-select: none;
+    -webkit-font-smoothing: antialiased;
+  }
+}
+
+/* Screenplay Formatting Guidelines */
+.screenplay-container {
+  font-family: 'Courier Prime', Courier, monospace;
+}
+
+.screenplay-slugline {
+  font-weight: 700;
+  text-transform: uppercase;
+  margin-top: 2rem;
+  margin-bottom: 0.75rem;
+  color: #f1f5f9;
+  letter-spacing: 0.05em;
+}
+
+.screenplay-action {
+  margin-bottom: 1rem;
+  line-height: 1.6;
+  color: #cbd5e1;
+  max-width: 60ch;
+}
+
+.screenplay-character {
+  font-weight: 700;
+  text-transform: uppercase;
+  margin-top: 1.25rem;
+  margin-bottom: 0.15rem;
+  margin-left: 18ch;
+  color: #60a5fa;
+  letter-spacing: 0.05em;
+}
+
+.screenplay-parenthetical {
+  margin-left: 14ch;
+  margin-bottom: 0.25rem;
+  font-style: italic;
+  color: #94a3b8;
+}
+
+.screenplay-dialogue {
+  margin-left: 10ch;
+  margin-bottom: 1rem;
+  max-width: 38ch;
+  line-height: 1.5;
+  color: #e2e8f0;
+}
+
+.screenplay-transition {
+  font-weight: 700;
+  text-transform: uppercase;
+  text-align: right;
+  margin-top: 1.5rem;
+  margin-bottom: 1.5rem;
+  color: #94a3b8;
+  max-width: 60ch;
+}
+
+/* Custom Scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: #121316;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #2e3240;
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #3e4456;
+}
