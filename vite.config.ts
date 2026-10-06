@@ -12,14 +12,13 @@ export default defineConfig({
         entry: 'src/main/index.ts',
         vite: {
           build: {
-            lib: {
-              entry: 'src/main/index.ts',
-              formats: ['cjs'],
-              fileName: () => 'main.cjs'
-            },
             outDir: 'dist-electron',
             rollupOptions: {
-              external: ['electron', 'googleapis', 'google-auth-library']
+              external: ['electron', 'googleapis', 'google-auth-library'],
+              output: {
+                entryFileNames: 'main.js',
+                format: 'es'
+              }
             }
           }
         }
@@ -31,14 +30,13 @@ export default defineConfig({
         },
         vite: {
           build: {
-            lib: {
-              entry: 'src/preload/index.ts',
-              formats: ['cjs'],
-              fileName: () => 'preload.cjs'
-            },
             outDir: 'dist-electron',
             rollupOptions: {
-              external: ['electron']
+              external: ['electron'],
+              output: {
+                entryFileNames: 'preload.mjs',
+                format: 'es'
+              }
             }
           }
         }

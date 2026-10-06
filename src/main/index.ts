@@ -1,8 +1,14 @@
 import { app, BrowserWindow, protocol, net } from 'electron';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { pathToFileURL, fileURLToPath } from 'node:url';
 import { registerIpcHandlers } from './ipc/handlers';
 import { AUDIO_CACHE_DIR } from './services/cacheManager';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+// Suppress benign Chromium driver warnings on macOS
+app.commandLine.appendSwitch('log-level', '3');
 
 // Register scheme as privileged before app is ready
 protocol.registerSchemesAsPrivileged([
@@ -29,7 +35,7 @@ function createWindow() {
     titleBarStyle: 'hiddenInset',
     backgroundColor: '#121316',
     webPreferences: {
-      preload: path.join(__dirname, 'preload.cjs'),
+      preload: path.join(__dirname, 'preload.mjs'),
       nodeIntegration: false,
       contextIsolation: true
     }

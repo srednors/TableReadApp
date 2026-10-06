@@ -2,7 +2,7 @@
   "name": "tableread-app",
   "version": "1.0.0",
   "description": "Desktop Screenplay Table Read assistant with Gemini 3.8 Flash TTS",
-  "main": "dist-electron/main.cjs",
+  "main": "dist-electron/main.js",
   "type": "module",
   "scripts": {
     "dev": "vite",
