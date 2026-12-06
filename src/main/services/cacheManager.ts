@@ -7,6 +7,7 @@ export const CACHE_DIR = path.join(os.homedir(), '.tableread', 'cache');
 export const AUDIO_CACHE_DIR = path.join(CACHE_DIR, 'audio');
 export const TEXT_CACHE_DIR = path.join(CACHE_DIR, 'dramatist');
 export const CACHE_INDEX_FILE = path.join(CACHE_DIR, 'index.json');
+const AUDIO_EXTENSIONS = ['wav', 'mp3', 'ogg'];
 
 export interface CacheEntry {
   audioHash: string;
@@ -18,15 +19,23 @@ export interface CacheEntry {
 }
 
 export class CacheManager {
+  private baseDir: string;
+  private audioDir: string;
+  private textDir: string;
+  private indexFile: string;
   private index: Record<string, CacheEntry> = {};
 
-  constructor() {
+  constructor(customBaseDir?: string) {
+    this.baseDir = customBaseDir || CACHE_DIR;
+    this.audioDir = path.join(this.baseDir, 'audio');
+    this.textDir = path.join(this.baseDir, 'dramatist');
+    this.indexFile = path.join(this.baseDir, 'index.json');
     this.ensureDirs();
     this.loadIndex();
   }
 
   private ensureDirs() {
-    [CACHE_DIR, AUDIO_CACHE_DIR, TEXT_CACHE_DIR].forEach((dir) => {
+    [this.baseDir, this.audioDir, this.textDir].forEach((dir) => {
       if (!fs.existsSync(dir)) {
         fs.mkdirSync(dir, { recursive: true });
       }
@@ -35,8 +44,8 @@ export class CacheManager {
 
   private loadIndex() {
     try {
-      if (fs.existsSync(CACHE_INDEX_FILE)) {
-        const raw = fs.readFileSync(CACHE_INDEX_FILE, 'utf-8');
+      if (fs.existsSync(this.indexFile)) {
+        const raw = fs.readFileSync(this.indexFile, 'utf-8');
         this.index = JSON.parse(raw);
       }
     } catch (e) {
@@ -47,7 +56,7 @@ export class CacheManager {
 
   private saveIndex() {
     try {
-      fs.writeFileSync(CACHE_INDEX_FILE, JSON.stringify(this.index, null, 2), 'utf-8');
+      fs.writeFileSync(this.indexFile, JSON.stringify(this.index, null, 2), 'utf-8');
     } catch (e) {
       console.error('Failed to save cache index:', e);
     }
@@ -58,27 +67,21 @@ export class CacheManager {
   }
 
   public hasAudio(audioHash: string): boolean {
-    const filePath = path.join(AUDIO_CACHE_DIR, `${audioHash}.wav`);
-    const mp3Path = path.join(AUDIO_CACHE_DIR, `${audioHash}.mp3`);
-    return (fs.existsSync(filePath) && fs.statSync(filePath).size > 0) ||
-           (fs.existsSync(mp3Path) && fs.statSync(mp3Path).size > 0);
+    return this.getAudioPath(audioHash) !== null;
   }
 
   public getAudioPath(audioHash: string): string | null {
-    const wavPath = path.join(AUDIO_CACHE_DIR, `${audioHash}.wav`);
-    if (fs.existsSync(wavPath) && fs.statSync(wavPath).size > 0) {
-      return wavPath;
-    }
-    const mp3Path = path.join(AUDIO_CACHE_DIR, `${audioHash}.mp3`);
-    if (fs.existsSync(mp3Path) && fs.statSync(mp3Path).size > 0) {
-      return mp3Path;
+    for (const extension of AUDIO_EXTENSIONS) {
+      const filePath = path.join(this.audioDir, `${audioHash}.${extension}`);
+      const stat = fs.statSync(filePath, { throwIfNoEntry: false });
+      if (stat?.isFile() && stat.size > 0) return filePath;
     }
     return null;
   }
 
   public saveAudio(audioHash: string, buffer: Buffer, ext: string = 'wav', metadata?: Partial<CacheEntry>): string {
     const filename = `${audioHash}.${ext}`;
-    const filePath = path.join(AUDIO_CACHE_DIR, filename);
+    const filePath = path.join(this.audioDir, filename);
     fs.writeFileSync(filePath, buffer);
 
     this.index[audioHash] = {
@@ -95,7 +98,7 @@ export class CacheManager {
   }
 
   public getDramatistText(dramatistHash: string): string | null {
-    const filePath = path.join(TEXT_CACHE_DIR, `${dramatistHash}.txt`);
+    const filePath = path.join(this.textDir, `${dramatistHash}.txt`);
     if (fs.existsSync(filePath)) {
       return fs.readFileSync(filePath, 'utf-8');
     }
@@ -103,13 +106,31 @@ export class CacheManager {
   }
 
   public saveDramatistText(dramatistHash: string, text: string): void {
-    const filePath = path.join(TEXT_CACHE_DIR, `${dramatistHash}.txt`);
+    const filePath = path.join(this.textDir, `${dramatistHash}.txt`);
     fs.writeFileSync(filePath, text, 'utf-8');
+  }
+
+  public invalidateChunk(audioHash?: string, dramatistHash?: string): void {
+    if (audioHash) {
+      for (const extension of AUDIO_EXTENSIONS) {
+        try {
+          fs.rmSync(path.join(this.audioDir, `${audioHash}.${extension}`), { force: true });
+        } catch {}
+      }
+      delete this.index[audioHash];
+      this.saveIndex();
+    }
+    if (dramatistHash) {
+      const txtPath = path.join(this.textDir, `${dramatistHash}.txt`);
+      try {
+        if (fs.existsSync(txtPath)) fs.unlinkSync(txtPath);
+      } catch {}
+    }
   }
 
   public clearCache(): void {
     try {
-      fs.rmSync(CACHE_DIR, { recursive: true, force: true });
+      fs.rmSync(this.baseDir, { recursive: true, force: true });
       this.ensureDirs();
       this.index = {};
       this.saveIndex();
@@ -132,6 +153,30 @@ export class CacheManager {
       // ignore
     }
     return { count, totalSizeBytes };
+  }
+
+  public getLastDocument(): any | null {
+    const docPath = path.join(this.baseDir, 'last_document.json');
+    try {
+      if (fs.existsSync(docPath)) {
+        const raw = fs.readFileSync(docPath, 'utf-8');
+        return JSON.parse(raw);
+      }
+    } catch (e) {
+      console.warn('Failed to read last_document.json:', e);
+    }
+    return null;
+  }
+
+  public saveLastDocument(doc: any): boolean {
+    const docPath = path.join(this.baseDir, 'last_document.json');
+    try {
+      fs.writeFileSync(docPath, JSON.stringify(doc, null, 2), 'utf-8');
+      return true;
+    } catch (e) {
+      console.error('Failed to save last_document.json:', e);
+      return false;
+    }
   }
 }
 

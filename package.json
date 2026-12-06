@@ -6,8 +6,47 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc && vite build && electron-builder",
+    "build": "tsc && vite build && electron-builder --universal",
+    "build:dir": "tsc && vite build && electron-builder --dir --universal",
     "test": "vitest run"
+  },
+  "build": {
+    "appId": "com.tableread.app",
+    "productName": "TableRead",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "dist-electron/**/*"
+    ],
+    "mac": {
+      "icon": "build/icon.icns",
+      "category": "public.app-category.entertainment",
+      "extendInfo": {
+        "NSAppleEventsUsageDescription": "TableRead uses Google Chrome to clean the original screenplay’s Google Docs outline."
+      },
+      "target": [
+        { "target": "dmg", "arch": ["universal"] },
+        { "target": "zip", "arch": ["universal"] }
+      ],
+      "hardenedRuntime": false,
+      "gatekeeperAssess": false
+    },
+    "dmg": {
+      "contents": [
+        {
+          "x": 130,
+          "y": 220
+        },
+        {
+          "x": 410,
+          "y": 220,
+          "type": "link",
+          "path": "/Applications"
+        }
+      ]
+    }
   },
   "dependencies": {
     "google-auth-library": "^9.14.0",

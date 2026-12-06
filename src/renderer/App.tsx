@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
   AppConfig,
   ScreenplayChunk,
@@ -11,7 +11,9 @@ import {
   partitionIntoScenes,
   partitionScenesIntoChunks,
   buildPromptText,
-  simpleHash
+  simpleHash,
+  parseGoogleDocElements,
+  computeCharacterDialogueFrequencies
 } from './services/parser';
 import { SAMPLE_SCREENPLAY_ELEMENTS } from './services/sampleScript';
 
@@ -22,6 +24,77 @@ import { AudioPlayerBar } from './components/AudioPlayerBar';
 import { VoiceCastingModal } from './components/VoiceCastingModal';
 import { DrivePickerModal } from './components/DrivePickerModal';
 import { SettingsModal } from './components/SettingsModal';
+import { ApiErrorModal } from './components/ApiErrorModal';
+import { PdfExportDialog } from './components/PdfExportDialog';
+import { OutlineCleanDialog } from './components/OutlineCleanDialog';
+import { bridge } from './services/electronBridge';
+import { estimateDocumentCost } from './services/costEstimator';
+import type { LivePricingResult } from '../shared/livePricing';
+import { summarizeScreenplayRuntime } from './services/screenplayRuntime';
+import { parseApiError } from './services/apiErrorParser';
+import {
+  BatchProgressState,
+  INITIAL_BATCH_STATE,
+  BatchUsagePacer,
+  sleepCancellable
+} from './services/batchPacer';
+
+const api = (typeof window !== 'undefined' && (window as any).electronAPI) ? (window as any).electronAPI : bridge;
+const desktopAudio = typeof window !== 'undefined' ? window.electronAPI : undefined;
+
+function buildGoogleDocument(
+  doc: Awaited<ReturnType<Window['electronAPI']['getDoc']>>,
+  fallbackTitle: string,
+  ignoreFormatting = false
+): ScreenplayDocument {
+  const { processed, characters, parsedTitle } = parseGoogleDocElements(doc.elements, doc.title, ignoreFormatting);
+  const title = parsedTitle || doc.title || fallbackTitle;
+  const scenes = partitionIntoScenes(processed);
+  const chunks = partitionScenesIntoChunks(scenes, title);
+
+  if (ignoreFormatting) {
+    // The same text can produce different speech when interpreted as a screenplay.
+    for (const chunk of chunks) {
+      chunk.contentHash = simpleHash(`plain-text:${chunk.rawText}`);
+    }
+  }
+
+  return {
+    id: doc.id,
+    title,
+    revisionId: doc.revisionId,
+    ignoreFormatting,
+    scenes,
+    chunks,
+    characters,
+    totalChars: chunks.reduce((count, chunk) => count + chunk.charCount, 0)
+  };
+}
+
+/**
+ * Runs the Google OAuth login flow and invokes `onSuccess` only when it is callable,
+ * preventing React click event objects from being invoked as functions.
+ */
+export async function executeGoogleLogin(deps: {
+  startAuthLogin: () => Promise<{ success: boolean; error?: string }>;
+  checkAuthStatus: () => Promise<unknown>;
+  showError: (err: unknown) => void;
+  onSuccess?: unknown;
+}): Promise<void> {
+  try {
+    const res = await deps.startAuthLogin();
+    if (res.success) {
+      await deps.checkAuthStatus();
+      if (typeof deps.onSuccess === 'function') {
+        deps.onSuccess();
+      }
+    } else if (res.error) {
+      deps.showError(`Authentication error: ${res.error}`);
+    }
+  } catch (e: any) {
+    deps.showError(`Login failed: ${e.message}`);
+  }
+}
 
 export const App: React.FC = () => {
   // Config & Auth State
@@ -35,7 +108,9 @@ export const App: React.FC = () => {
     voiceAssignments: {},
     singleNarratorMode: false,
     autoAdvance: true,
-    playbackSpeed: 1.0
+    playbackSpeed: 1.0,
+    baseLanguage: 'en-GB',
+    customVoices: []
   });
 
   const [authStatus, setAuthStatus] = useState({
@@ -43,8 +118,11 @@ export const App: React.FC = () => {
     hasCredentialsConfig: false,
     source: ''
   });
+  const [isLoggingIn, setIsLoggingIn] = useState(false);
 
   const [voices, setVoices] = useState<VoiceOption[]>([]);
+  const [pricingStatus, setPricingStatus] = useState<LivePricingResult | null>(null);
+  const livePrices = pricingStatus?.pricing?.models;
   const [recentDocs, setRecentDocs] = useState<Array<{ id: string; title: string; lastOpened: string }>>([]);
 
   // Document & Script State
@@ -52,9 +130,18 @@ export const App: React.FC = () => {
   const [chunks, setChunks] = useState<ScreenplayChunk[]>([]);
   const [activeChunkIndex, setActiveChunkIndex] = useState<number>(0);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [isExportingPdf, setIsExportingPdf] = useState(false);
+  const [isExportingAudio, setIsExportingAudio] = useState(false);
+  const [audioCheck, setAudioCheck] = useState<{
+    key: string;
+    durations: (number | null)[] | null;
+    checking: boolean;
+  }>();
+  const [pdfExportSuccess, setPdfExportSuccess] = useState(false);
   const [showDramatizedView, setShowDramatizedView] = useState(false);
 
   // Playback State
+  const [playingChunkIndex, setPlayingChunkIndex] = useState<number | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
@@ -64,53 +151,121 @@ export const App: React.FC = () => {
   const [isMuted, setIsMuted] = useState(false);
   const [autoAdvance, setAutoAdvance] = useState(true);
 
-  // Lookahead Pre-buffering State
+  // Lookahead Pre-buffering & Batch Pre-processing State
   const [isLookaheadBuffering, setIsLookaheadBuffering] = useState(false);
   const [lookaheadReady, setLookaheadReady] = useState(false);
+  const [batchState, setBatchState] = useState<BatchProgressState>(INITIAL_BATCH_STATE);
 
   // Modal Visibility State
   const [isDriveModalOpen, setIsDriveModalOpen] = useState(false);
+  const [isPdfExportDialogOpen, setIsPdfExportDialogOpen] = useState(false);
+  const [isOutlineCleanDialogOpen, setIsOutlineCleanDialogOpen] = useState(false);
   const [isCastModalOpen, setIsCastModalOpen] = useState(false);
   const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(false);
+  const [isErrorModalOpen, setIsErrorModalOpen] = useState(false);
+  const [activeError, setActiveError] = useState<unknown | null>(null);
+  const [retryAction, setRetryAction] = useState<(() => void) | undefined>(undefined);
 
-  // Audio element ref
+  // Document cost estimation memo
+  const documentCost = useMemo(() => {
+    if (!currentDoc?.chunks?.length) return null;
+    return estimateDocumentCost(currentDoc.chunks, {
+      dramatistModel: config.dramatistModel,
+      dramatistThinkingLevel: config.dramatistThinkingLevel,
+      ttsModel: config.ttsModel,
+      currency: config.costCurrency || 'GBP',
+      livePrices
+    });
+  }, [
+    currentDoc?.chunks,
+    livePrices,
+    config.dramatistModel,
+    config.dramatistThinkingLevel,
+    config.ttsModel,
+    config.costCurrency
+  ]);
+
+  const characterFrequencies = useMemo(() => {
+    if (!currentDoc?.scenes) return {};
+    return computeCharacterDialogueFrequencies(currentDoc.scenes);
+  }, [currentDoc?.scenes]);
+
+  const showError = (err: unknown, retryFn?: () => void) => {
+    setActiveError(err);
+    setRetryAction(retryFn ? () => retryFn : undefined);
+    setIsErrorModalOpen(true);
+
+    // Auto-detect API key tier from error response
+    try {
+      const parsed = parseApiError(err);
+      if (parsed.detectedTier && parsed.detectedTier !== config.detectedTier) {
+        api.saveConfig({ detectedTier: parsed.detectedTier });
+        setConfig((prev) => ({ ...prev, detectedTier: parsed.detectedTier }));
+      }
+    } catch {}
+  };
+
+  // Audio element ref & cancellation / deduplication refs
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const cancelGenerationRef = useRef<boolean>(false);
+  const inFlightAudioRef = useRef<Map<string, Promise<string>>>(new Map());
+  const lookaheadRunIdRef = useRef<number>(0);
+  const batchRunIdRef = useRef<number>(0);
+  const batchAbortRef = useRef<AbortController | null>(null);
+  const batchPacerRef = useRef<BatchUsagePacer | null>(null);
+  const chunksRef = useRef<ScreenplayChunk[]>(chunks);
+  chunksRef.current = chunks;
 
   // Initialize
   useEffect(() => {
-    loadAppConfig();
-    checkAuthStatus();
-    loadVoices();
-    // Load sample script initially
-    loadSampleScript();
+    const initApp = async () => {
+      const cfg = await loadAppConfig();
+      await checkAuthStatus();
+      await loadVoices();
+      await restoreLastDocumentOrSample(cfg);
+    };
+    initApp();
+    loadPricing();
   }, []);
+
+  const loadPricing = async (forceRefresh = false) => {
+    try {
+      setPricingStatus(await api.getPricing(forceRefresh));
+    } catch (e: any) {
+      setPricingStatus((prev) => ({ pricing: prev?.pricing ?? null, error: e?.message || 'Could not load prices' }));
+    }
+  };
 
   const loadAppConfig = async () => {
     try {
-      const cfg = await window.electronAPI.getConfig();
+      const cfg = await api.getConfig();
       setConfig(cfg);
       setPlaybackSpeed(cfg.playbackSpeed || 1.0);
       setAutoAdvance(cfg.autoAdvance ?? true);
       if (cfg.recentDocs) {
         setRecentDocs(cfg.recentDocs);
       }
+      return cfg;
     } catch (e) {
       console.error('Failed to load app config:', e);
+      return config;
     }
   };
 
   const checkAuthStatus = async () => {
     try {
-      const status = await window.electronAPI.getAuthStatus();
+      const status = await api.getAuthStatus();
       setAuthStatus(status);
+      return status;
     } catch (e) {
       console.error('Failed to get auth status:', e);
+      return { isAuthenticated: false, hasCredentialsConfig: false, source: '' };
     }
   };
 
   const loadVoices = async () => {
     try {
-      const list = await window.electronAPI.listVoices();
+      const list = await api.listVoices();
       setVoices(list);
     } catch (e) {
       console.error('Failed to load voices:', e);
@@ -126,19 +281,65 @@ export const App: React.FC = () => {
       (currentConfig.ttsPerformancePrompt || '') +
       JSON.stringify(currentConfig.voiceAssignments || {}) +
       (currentConfig.narratorVoice || 'Puck') +
-      (currentConfig.singleNarratorMode ? 'single' : 'multi')
+      (currentConfig.singleNarratorMode ? 'single' : 'multi') +
+      (currentConfig.baseLanguage || 'en-GB') +
+      JSON.stringify(currentConfig.customVoices || [])
     );
     return { contentHash, dramatistHash, audioHash };
   };
+
+  const audioKey = useMemo(
+    () => JSON.stringify(chunks.map(chunk => getChunkHashes(chunk, config).audioHash)),
+    [chunks, config]
+  );
+  const audioHashes = useMemo(() => JSON.parse(audioKey) as string[], [audioKey]);
+
+  useEffect(() => {
+    const getDurations = desktopAudio?.getAudioDurations;
+    if (!getDurations || !audioHashes.length) return;
+    let request = 0;
+    let active = true;
+    const refresh = async (changedHash?: string) => {
+      if (changedHash && !audioHashes.includes(changedHash)) return;
+      const id = ++request;
+      setAudioCheck(previous => ({
+        key: audioKey,
+        durations: previous?.key === audioKey ? previous.durations : null,
+        checking: true
+      }));
+      try {
+        const durations = await getDurations(audioHashes);
+        if (active && id === request) setAudioCheck({ key: audioKey, durations, checking: false });
+      } catch (error) {
+        console.warn('Could not measure saved screenplay audio:', error);
+        if (active && id === request) setAudioCheck({ key: audioKey, durations: null, checking: false });
+      }
+    };
+    const unsubscribe = desktopAudio?.onAudioCacheChanged?.(refresh);
+    void refresh();
+    return () => {
+      active = false;
+      unsubscribe?.();
+    };
+  }, [audioHashes, audioKey]);
+
+  const audioForScript = audioCheck?.key === audioKey ? audioCheck : undefined;
+  const audioRuntime = useMemo(
+    () => summarizeScreenplayRuntime(chunks, audioForScript?.durations ?? []),
+    [chunks, audioForScript?.durations]
+  );
+  const isCheckingAudio = audioForScript?.checking ?? true;
 
   // Verify cached status for all chunks
   const refreshChunksCacheStatus = async (chunksList: ScreenplayChunk[], currentConfig: AppConfig) => {
     const updated = await Promise.all(
       chunksList.map(async (c) => {
-        const { audioHash } = getChunkHashes(c, currentConfig);
-        const hasAudio = await window.electronAPI.hasAudio(audioHash);
+        const { dramatistHash, audioHash } = getChunkHashes(c, currentConfig);
+        const hasAudio = await api.hasAudio(audioHash);
+        const cachedDramatist = await api.getDramatistText(dramatistHash);
         return {
           ...c,
+          dramatistText: cachedDramatist || c.dramatistText,
           status: hasAudio ? ('cached' as const) : ('idle' as const)
         };
       })
@@ -147,7 +348,8 @@ export const App: React.FC = () => {
   };
 
   // Load Built-in Sample Script
-  const loadSampleScript = async () => {
+  const loadSampleScript = async (cfgToUse?: AppConfig) => {
+    const activeConfig = cfgToUse && 'dramatistSystemPrompt' in cfgToUse ? cfgToUse : config;
     const rawElements = SAMPLE_SCREENPLAY_ELEMENTS.map((el) => ({
       type: el.type as ScreenplayElementType,
       text: el.text
@@ -157,50 +359,70 @@ export const App: React.FC = () => {
     const scenes = partitionIntoScenes(processed);
     const scriptChunks = partitionScenesIntoChunks(scenes, 'The Cloister Trial');
 
-    const withCache = await refreshChunksCacheStatus(scriptChunks, config);
+    const withCache = await refreshChunksCacheStatus(scriptChunks, activeConfig);
 
-    setCurrentDoc({
+    const doc: ScreenplayDocument = {
       id: 'sample_cloister_trial',
       title: 'The Cloister Trial (Sample)',
       scenes,
       chunks: withCache,
       characters,
       totalChars: scriptChunks.reduce((acc, c) => acc + c.charCount, 0)
-    });
+    };
 
+    setCurrentDoc(doc);
     setChunks(withCache);
     setActiveChunkIndex(0);
+    setPlayingChunkIndex(null);
     pauseAudio();
+    batchRunIdRef.current++;
+    batchAbortRef.current?.abort();
+    batchAbortRef.current = null;
+    setBatchState(INITIAL_BATCH_STATE);
+
+    await api.saveLastDocument(doc);
+  };
+
+  // Restore the last loaded document from local cache, or fall back to sample
+  const restoreLastDocumentOrSample = async (activeConfig: AppConfig) => {
+    try {
+      const lastDoc = await api.getLastDocument();
+      if (lastDoc && lastDoc.chunks && lastDoc.chunks.length > 0) {
+        const withCache = await refreshChunksCacheStatus(lastDoc.chunks, activeConfig);
+        const restoredDoc: ScreenplayDocument = {
+          ...lastDoc,
+          chunks: withCache
+        };
+        setCurrentDoc(restoredDoc);
+        setChunks(withCache);
+        setActiveChunkIndex(0);
+        setPlayingChunkIndex(null);
+        pauseAudio();
+        return;
+      }
+    } catch (e) {
+      console.warn('Failed to restore last document, falling back to sample:', e);
+    }
+    await loadSampleScript(activeConfig);
   };
 
   // Load Google Doc by ID or URL
-  const loadGoogleDoc = async (docIdOrUrl: string, titleHint?: string) => {
-    const res = await window.electronAPI.getDoc(docIdOrUrl);
-    const rawElements = res.elements.map((el) => ({
-      type: el.type as ScreenplayElementType,
-      text: el.text
-    }));
-
-    const { processed, characters } = preProcessElements(rawElements);
-    const scenes = partitionIntoScenes(processed);
-    const scriptChunks = partitionScenesIntoChunks(scenes, res.title);
-
-    const withCache = await refreshChunksCacheStatus(scriptChunks, config);
-
-    const newDoc: ScreenplayDocument = {
-      id: res.id,
-      title: res.title || titleHint || 'Untitled Screenplay',
-      revisionId: res.revisionId,
-      scenes,
-      chunks: withCache,
-      characters,
-      totalChars: scriptChunks.reduce((acc, c) => acc + c.charCount, 0)
-    };
+  const loadGoogleDoc = async (docIdOrUrl: string, titleHint: string | undefined, ignoreFormatting: boolean) => {
+    const res = await api.getDoc(docIdOrUrl);
+    const newDoc = buildGoogleDocument(res, titleHint || 'Untitled Screenplay', ignoreFormatting);
+    newDoc.chunks = await refreshChunksCacheStatus(newDoc.chunks, config);
 
     setCurrentDoc(newDoc);
-    setChunks(withCache);
+    setChunks(newDoc.chunks);
     setActiveChunkIndex(0);
+    setPlayingChunkIndex(null);
     pauseAudio();
+    batchRunIdRef.current++;
+    batchAbortRef.current?.abort();
+    batchAbortRef.current = null;
+    setBatchState(INITIAL_BATCH_STATE);
+
+    await api.saveLastDocument(newDoc);
 
     // Update recent docs history
     const updatedRecents = [
@@ -208,153 +430,746 @@ export const App: React.FC = () => {
       ...recentDocs.filter((d) => d.id !== res.id)
     ].slice(0, 10);
     setRecentDocs(updatedRecents);
-    window.electronAPI.saveConfig({ recentDocs: updatedRecents });
+    api.saveConfig({ recentDocs: updatedRecents });
   };
 
-  // Refresh current Google Doc (diff and keep unchanged cached audio)
+  // Refresh current Google Doc (or sample script)
   const handleRefreshDoc = async () => {
-    if (!currentDoc || currentDoc.id.startsWith('sample_')) return;
+    if (!currentDoc) return;
+    if (currentDoc.id.startsWith('sample_')) {
+      await loadSampleScript();
+      return;
+    }
+
+    const currentAuth = await checkAuthStatus();
+    if (!currentAuth.isAuthenticated) {
+      showError(
+        new Error('Google Drive connection is required to refresh this script. Please sign in to Google Drive to reconnect.'),
+        () => handleRefreshDoc()
+      );
+      return;
+    }
+
     setIsRefreshing(true);
     try {
-      const res = await window.electronAPI.getDoc(currentDoc.id);
-      const rawElements = res.elements.map((el) => ({
-        type: el.type as ScreenplayElementType,
-        text: el.text
-      }));
+      const res = await api.getDoc(currentDoc.id);
+      const updatedDoc = buildGoogleDocument(res, currentDoc.title, currentDoc.ignoreFormatting);
+      updatedDoc.chunks = await refreshChunksCacheStatus(updatedDoc.chunks, config);
 
-      const { processed, characters } = preProcessElements(rawElements);
-      const scenes = partitionIntoScenes(processed);
-      const scriptChunks = partitionScenesIntoChunks(scenes, res.title);
-
-      const withCache = await refreshChunksCacheStatus(scriptChunks, config);
-
-      setCurrentDoc({
-        ...currentDoc,
-        title: res.title,
-        revisionId: res.revisionId,
-        scenes,
-        chunks: withCache,
-        characters,
-        totalChars: scriptChunks.reduce((acc, c) => acc + c.charCount, 0)
-      });
-      setChunks(withCache);
+      setCurrentDoc(updatedDoc);
+      setChunks(updatedDoc.chunks);
+      await api.saveLastDocument(updatedDoc);
     } catch (e: any) {
-      alert(`Failed to refresh Google Doc: ${e.message}`);
+      if (
+        e?.message?.includes('AUTH_EXPIRED') ||
+        e?.message?.includes('NOT_AUTHENTICATED') ||
+        e?.message?.includes('invalid_grant')
+      ) {
+        await checkAuthStatus();
+        showError(e, () => handleRefreshDoc());
+      } else {
+        showError(e, () => handleRefreshDoc());
+      }
     } finally {
       setIsRefreshing(false);
     }
   };
 
-  // Generate and retrieve audio for a specific chunk
-  const ensureChunkAudio = async (chunkIndex: number): Promise<string> => {
+  // Export current screenplay to Fountain -> formatted PDF
+  const handleExportPdf = async (omitWriterDetails: boolean) => {
+    if (!currentDoc || isExportingPdf) return;
+
+    setIsExportingPdf(true);
+    setPdfExportSuccess(false);
+    try {
+      if (!currentDoc.id.startsWith('sample_')) {
+        const currentAuth = await checkAuthStatus();
+        if (!currentAuth.isAuthenticated) {
+          showError(
+            new Error('Google Drive connection is required to export the formatted Google Doc to PDF. Please sign in to Google Drive to reconnect.'),
+            () => handleExportPdf(omitWriterDetails)
+          );
+          return;
+        }
+      }
+
+      const fallbackElements = currentDoc.scenes.flatMap((scene) =>
+        scene.elements.map((el) => ({ type: el.type, text: el.raw }))
+      );
+
+      const res = await api.exportPdf({
+        docId: currentDoc.id,
+        title: currentDoc.title,
+        elements: fallbackElements,
+        omitWriterDetails
+      });
+
+      if (res?.success && !res.canceled) {
+        setPdfExportSuccess(true);
+        setTimeout(() => setPdfExportSuccess(false), 3000);
+      }
+    } catch (e: any) {
+      if (
+        e?.message?.includes('AUTH_EXPIRED') ||
+        e?.message?.includes('NOT_AUTHENTICATED') ||
+        e?.message?.includes('invalid_grant')
+      ) {
+        await checkAuthStatus();
+      }
+      showError(e, () => handleExportPdf(omitWriterDetails));
+    } finally {
+      setIsExportingPdf(false);
+    }
+  };
+
+  const handleExportAudio = async () => {
+    if (!currentDoc || !desktopAudio?.exportAudio || !audioRuntime.complete || isCheckingAudio || isExportingAudio) return;
+    setIsExportingAudio(true);
+    try {
+      await desktopAudio.exportAudio(currentDoc.title, audioHashes);
+    } catch (error) {
+      showError(error);
+    } finally {
+      setIsExportingAudio(false);
+    }
+  };
+
+  // Extract a clean tail snippet of the previous chunk for tone/energy continuity
+  const extractTailSnippet = (text: string, maxChars: number = 450): string => {
+    const trimmed = (text || '').trim();
+    if (!trimmed || trimmed.length <= maxChars) return trimmed;
+    const slice = trimmed.slice(-maxChars);
+    const firstBreak = slice.search(/[\n.!?]\s+/);
+    if (firstBreak !== -1 && firstBreak < slice.length - 60) {
+      return slice.slice(firstBreak + 1).trim();
+    }
+    const firstSpace = slice.indexOf(' ');
+    return (firstSpace > 0 ? slice.slice(firstSpace + 1) : slice).trim();
+  };
+
+  // Generate and retrieve audio for a specific chunk (deduplicated per audioHash)
+  const ensureChunkAudio = async (
+    chunkIndex: number,
+    isLookahead: boolean = false
+  ): Promise<string> => {
     const chunk = chunks[chunkIndex];
     if (!chunk) throw new Error('Invalid chunk index');
 
     const { contentHash, dramatistHash, audioHash } = getChunkHashes(chunk, config);
 
     // 1. Check if audio is already cached
-    const existingUrl = await window.electronAPI.getAudioUrl(audioHash);
+    const existingUrl = await api.getAudioUrl(audioHash);
     if (existingUrl) {
+      if (!chunk.dramatistText) {
+        const cachedDramatist = await api.getDramatistText(dramatistHash);
+        if (cachedDramatist) {
+          setChunks((prev) =>
+            prev.map((c, i) => (i === chunkIndex ? { ...c, dramatistText: cachedDramatist } : c))
+          );
+        }
+      }
       return existingUrl;
     }
 
-    // 2. Stage 1: Dramatize text if not cached
-    setChunks((prev) =>
-      prev.map((c, i) => (i === chunkIndex ? { ...c, status: 'generating_dramatist' } : c))
-    );
+    // 2. Join any existing in-flight generation for this audioHash (prevents duplicate API bursts)
+    const inFlight = inFlightAudioRef.current.get(audioHash);
+    if (inFlight) {
+      return inFlight;
+    }
 
-    const promptText = buildPromptText(chunk.elements);
-    const dramatizedText = await window.electronAPI.dramatize(
-      promptText,
-      dramatistHash,
-      config.dramatistSystemPrompt
-    );
+    const runGeneration = async (): Promise<string> => {
+      if (cancelGenerationRef.current) {
+        throw new Error('cancelled');
+      }
 
-    // 3. Stage 2: Generate TTS Audio
-    setChunks((prev) =>
-      prev.map((c, i) => (i === chunkIndex ? { ...c, status: 'generating_tts', dramatistText: dramatizedText } : c))
-    );
+      // Build preceding chunk continuity context (if chunkIndex > 0)
+      let continuity:
+        | { prevAudioHash?: string; prevTailText?: string; isSceneContinuation?: boolean }
+        | undefined = undefined;
+      if (chunkIndex > 0) {
+        const prevChunk = chunks[chunkIndex - 1];
+        if (prevChunk) {
+          const prevHashes = getChunkHashes(prevChunk, config);
+          const prevText =
+            prevChunk.dramatistText ||
+            (await api.getDramatistText(prevHashes.dramatistHash)) ||
+            prevChunk.rawText;
+          continuity = {
+            prevAudioHash: prevHashes.audioHash,
+            prevTailText: extractTailSnippet(prevText),
+            isSceneContinuation: prevChunk.sceneEnd === chunk.sceneStart
+          };
+        }
+      }
 
-    const res = await window.electronAPI.generateTTS({
-      dramatizedText,
-      audioHash,
-      chunkTitle: chunk.title,
-      contentHash,
-      dramatistHash,
-      narratorVoice: config.narratorVoice,
-      characterVoices: config.voiceAssignments,
-      singleNarratorMode: config.singleNarratorMode,
-      customPerformancePrompt: config.ttsPerformancePrompt
+      // 3. Stage 1: Dramatize text if not already cached/set
+      let dramatizedText = chunk.dramatistText;
+      if (!dramatizedText) {
+        const cachedDramatist = await api.getDramatistText(dramatistHash);
+        if (cachedDramatist) {
+          dramatizedText = cachedDramatist;
+        }
+      }
+
+      if (!dramatizedText) {
+        setChunks((prev) =>
+          prev.map((c, i) => (i === chunkIndex ? { ...c, status: 'generating_dramatist' } : c))
+        );
+
+        const promptText = buildPromptText(chunk.elements);
+        dramatizedText = await api.dramatize(
+          promptText,
+          dramatistHash,
+          config.dramatistSystemPrompt,
+          continuity
+            ? {
+                prevTailText: continuity.prevTailText,
+                isSceneContinuation: continuity.isSceneContinuation
+              }
+            : undefined
+        );
+      }
+
+      if (cancelGenerationRef.current) {
+        throw new Error('cancelled');
+      }
+
+      // 4. Stage 2: Generate TTS Audio
+      setChunks((prev) =>
+        prev.map((c, i) =>
+          i === chunkIndex
+            ? { ...c, status: 'generating_tts', dramatistText: dramatizedText }
+            : c
+        )
+      );
+
+      const res = await api.generateTTS({
+        dramatizedText,
+        audioHash,
+        chunkTitle: chunk.title,
+        contentHash,
+        dramatistHash,
+        narratorVoice: config.narratorVoice,
+        characterVoices: config.voiceAssignments,
+        singleNarratorMode: config.singleNarratorMode,
+        customPerformancePrompt: config.ttsPerformancePrompt,
+        baseLanguage: config.baseLanguage || 'en-GB',
+        elements: chunk.elements,
+        isLookahead,
+        continuity
+      });
+
+      if (cancelGenerationRef.current) {
+        throw new Error('cancelled');
+      }
+
+      setChunks((prev) =>
+        prev.map((c, i) =>
+          i === chunkIndex
+            ? { ...c, status: 'cached', audioPath: res.audioPath, dramatistText: dramatizedText }
+            : c
+        )
+      );
+
+      return res.audioUrl;
+    };
+
+    const promise = runGeneration().finally(() => {
+      inFlightAudioRef.current.delete(audioHash);
     });
+    inFlightAudioRef.current.set(audioHash, promise);
+    return promise;
+  };
 
+  // Cancel in-flight generation
+  const handleCancelGeneration = (targetIndex?: number) => {
+    const hasTargetIndex = typeof targetIndex === 'number';
+    cancelGenerationRef.current = true;
+    lookaheadRunIdRef.current++;
+    setIsLoading(false);
+    setIsLookaheadBuffering(false);
+    setChunks((prev) =>
+      prev.map((c, i) => {
+        if (hasTargetIndex ? i === targetIndex : c.status.startsWith('generating')) {
+          return { ...c, status: c.audioPath ? 'cached' : 'idle' };
+        }
+        return c;
+      })
+    );
+  };
+
+  // Redo Section (Regenerate AI text & TTS, or alt-click for TTS only)
+  const handleRedoChunk = async (chunkIndex: number, ttsOnly: boolean = false) => {
+    const chunk = chunks[chunkIndex];
+    if (!chunk) return;
+    const { dramatistHash, audioHash } = getChunkHashes(chunk, config);
+    await api.invalidateChunk({
+      audioHash,
+      dramatistHash: ttsOnly ? undefined : dramatistHash
+    });
     setChunks((prev) =>
       prev.map((c, i) =>
         i === chunkIndex
-          ? { ...c, status: 'cached', audioPath: res.audioPath, dramatistText: dramatizedText }
+          ? {
+              ...c,
+              status: 'idle',
+              dramatistText: ttsOnly ? c.dramatistText : undefined,
+              audioPath: undefined
+            }
           : c
       )
     );
-
-    return res.audioUrl;
+    playChunk(chunkIndex);
   };
 
-  // 1-Chunk Lookahead Pre-buffering
+  // Refresh Section from Google Doc
+  const handleRefreshChunk = async (chunkIndex: number) => {
+    const chunk = chunks[chunkIndex];
+    if (!chunk) return;
+
+    if (!currentDoc || currentDoc.id.startsWith('sample_')) {
+      const { dramatistHash, audioHash } = getChunkHashes(chunk, config);
+      await api.invalidateChunk({ audioHash, dramatistHash });
+      setChunks((prev) =>
+        prev.map((c, i) =>
+          i === chunkIndex ? { ...c, status: 'idle', dramatistText: undefined, audioPath: undefined } : c
+        )
+      );
+      return;
+    }
+
+    const currentAuth = await checkAuthStatus();
+    if (!currentAuth.isAuthenticated) {
+      showError(
+        new Error('Google Drive connection is required to refresh this section from Google Docs. Please sign in to Google Drive to reconnect.'),
+        () => handleRefreshChunk(chunkIndex)
+      );
+      return;
+    }
+
+    setIsRefreshing(true);
+    try {
+      const res = await api.getDoc(currentDoc.id);
+      const updatedDoc = buildGoogleDocument(res, currentDoc.title, currentDoc.ignoreFormatting);
+
+      const oldHashes = getChunkHashes(chunk, config);
+      await api.invalidateChunk({ audioHash: oldHashes.audioHash, dramatistHash: oldHashes.dramatistHash });
+
+      updatedDoc.chunks = await refreshChunksCacheStatus(updatedDoc.chunks, config);
+      setCurrentDoc(updatedDoc);
+      setChunks(updatedDoc.chunks);
+      await api.saveLastDocument(updatedDoc);
+    } catch (e: any) {
+      if (
+        e?.message?.includes('AUTH_EXPIRED') ||
+        e?.message?.includes('NOT_AUTHENTICATED') ||
+        e?.message?.includes('invalid_grant')
+      ) {
+        await checkAuthStatus();
+        showError(e, () => handleRefreshChunk(chunkIndex));
+      } else {
+        showError(e, () => handleRefreshChunk(chunkIndex));
+      }
+    } finally {
+      setIsRefreshing(false);
+    }
+  };
+
+  // Lookahead Pre-buffering (only active when playing with autoAdvance on)
   const triggerLookaheadBuffering = async (currentIdx: number) => {
-    const nextIdx = currentIdx + 1;
-    if (nextIdx >= chunks.length) {
+    const runId = ++lookaheadRunIdRef.current;
+
+    if (!autoAdvance) {
       setLookaheadReady(false);
       setIsLookaheadBuffering(false);
       return;
     }
 
-    const nextChunk = chunks[nextIdx];
-    const { audioHash } = getChunkHashes(nextChunk, config);
-    const alreadyCached = await window.electronAPI.hasAudio(audioHash);
+    const effectiveTier = config.apiKeyTier === 'auto'
+      ? (config.detectedTier === 'paid' ? 'paid' : 'free')
+      : config.apiKeyTier;
 
-    if (alreadyCached) {
-      setLookaheadReady(true);
-      setIsLookaheadBuffering(false);
+    const configuredDepth = config.lookaheadChunks || 1;
+    // Clamp lookahead to 1 on Free Tier, and cap at 2 on Tier 1 Paid to prevent RPM/TPM bursts
+    const depth =
+      effectiveTier === 'free'
+        ? Math.min(1, configuredDepth)
+        : Math.min(2, configuredDepth);
+
+    // Brief settle delay before starting background buffering so rapid skips don't fire wasted calls
+    await new Promise((r) => setTimeout(r, 1500));
+    if (runId !== lookaheadRunIdRef.current || cancelGenerationRef.current || !autoAdvance) {
       return;
     }
 
-    // Quiet background pre-generation of chunk N+1
-    setIsLookaheadBuffering(true);
-    setLookaheadReady(false);
+    for (let offset = 1; offset <= depth; offset++) {
+      if (runId !== lookaheadRunIdRef.current || cancelGenerationRef.current || !autoAdvance) break;
+      const targetIdx = currentIdx + offset;
+      if (targetIdx >= chunks.length) {
+        break;
+      }
 
-    try {
-      await ensureChunkAudio(nextIdx);
-      setLookaheadReady(true);
-    } catch (e) {
-      console.error('Lookahead pre-buffering error:', e);
-    } finally {
-      setIsLookaheadBuffering(false);
+      const nextChunk = chunks[targetIdx];
+      const { audioHash } = getChunkHashes(nextChunk, config);
+      const alreadyCached = await api.hasAudio(audioHash);
+
+      if (alreadyCached) {
+        if (offset === 1) setLookaheadReady(true);
+        continue;
+      }
+
+      // Quiet background pre-generation of chunk targetIdx (paced in main process)
+      setIsLookaheadBuffering(true);
+      try {
+        await ensureChunkAudio(targetIdx, true);
+        if (runId === lookaheadRunIdRef.current && offset === 1) {
+          setLookaheadReady(true);
+        }
+      } catch (e) {
+        console.warn(`Lookahead buffering error for chunk ${targetIdx}:`, e);
+        break; // Stop buffering further on error
+      } finally {
+        setIsLookaheadBuffering(false);
+      }
+    }
+  };
+
+  // Stop all active batch pre-processing immediately, preserving sections already cached
+  const handleStopBatchProcess = () => {
+    batchRunIdRef.current++;
+    batchAbortRef.current?.abort();
+    batchAbortRef.current = null;
+    cancelGenerationRef.current = true;
+    setChunks((prev) =>
+      prev.map((c) =>
+        c.status.startsWith('generating')
+          ? { ...c, status: c.audioPath ? 'cached' : 'idle' }
+          : c
+      )
+    );
+    setBatchState((prev) => {
+      if (!prev.isRunning) return prev;
+      const ready = prev.completedCount + prev.skippedCount;
+      return {
+        ...prev,
+        isRunning: false,
+        currentChunkIndex: null,
+        queuedIndices: [],
+        waitingSeconds: 0,
+        waitingReason: null,
+        stoppedByUser: true,
+        statusMessage: `Batch stopped (${ready}/${prev.totalCount} ready).`
+      };
+    });
+  };
+
+  // Batch pre-process selected sections sequentially with adaptive multi-timeframe pacing
+  const handleStartBatchProcess = async (chunkIndices: number[]) => {
+    const currentChunks = chunksRef.current;
+    const sortedIndices = Array.from(new Set(chunkIndices))
+      .filter((i) => i >= 0 && i < currentChunks.length)
+      .sort((a, b) => a - b);
+
+    if (sortedIndices.length === 0) return;
+
+    // Abort any previous batch before starting a new one
+    batchAbortRef.current?.abort();
+    const abortController = new AbortController();
+    batchAbortRef.current = abortController;
+    const runId = ++batchRunIdRef.current;
+    cancelGenerationRef.current = false;
+
+    const effectiveTier: 'free' | 'paid' =
+      config.apiKeyTier === 'auto'
+        ? config.detectedTier === 'paid'
+          ? 'paid'
+          : 'free'
+        : config.apiKeyTier || 'free';
+
+    if (
+      !batchPacerRef.current ||
+      batchPacerRef.current.getTier() !== effectiveTier
+    ) {
+      batchPacerRef.current = new BatchUsagePacer({
+        tier: effectiveTier,
+        modelId: config.ttsModel
+      });
+    }
+    const pacer = batchPacerRef.current;
+
+    let completedCount = 0;
+    let skippedCount = 0;
+    let failedCount = 0;
+    let remainingQueue = [...sortedIndices];
+
+    setBatchState({
+      isRunning: true,
+      totalCount: sortedIndices.length,
+      completedCount: 0,
+      skippedCount: 0,
+      failedCount: 0,
+      currentChunkIndex: null,
+      queuedIndices: remainingQueue,
+      waitingSeconds: 0,
+      waitingReason: null,
+      statusMessage: null,
+      stoppedByUser: false
+    });
+
+    for (const idx of sortedIndices) {
+      if (runId !== batchRunIdRef.current || abortController.signal.aborted) {
+        return;
+      }
+
+      const chunk = chunksRef.current[idx];
+      if (!chunk) {
+        remainingQueue = remainingQueue.filter((q) => q !== idx);
+        continue;
+      }
+
+      const { audioHash } = getChunkHashes(chunk, config);
+      const alreadyCached = await api.hasAudio(audioHash);
+
+      if (runId !== batchRunIdRef.current || abortController.signal.aborted) {
+        return;
+      }
+
+      if (alreadyCached) {
+        skippedCount += 1;
+        remainingQueue = remainingQueue.filter((q) => q !== idx);
+        setChunks((prev) =>
+          prev.map((c, i) => (i === idx && c.status !== 'cached' ? { ...c, status: 'cached' } : c))
+        );
+        setBatchState((prev) => ({
+          ...prev,
+          skippedCount,
+          queuedIndices: remainingQueue
+        }));
+        continue;
+      }
+
+      // Check RPM / TPM / 24h soft RPD allowances before firing the next API request
+      const waitDecision = pacer.getNextWait(chunk.charCount);
+      if (waitDecision.dailyLimitReached) {
+        setBatchState({
+          isRunning: false,
+          totalCount: sortedIndices.length,
+          completedCount,
+          skippedCount,
+          failedCount,
+          currentChunkIndex: null,
+          queuedIndices: [],
+          waitingSeconds: 0,
+          waitingReason: null,
+          stoppedByUser: false,
+          statusMessage: `Paused for daily safety cap (${completedCount + skippedCount}/${sortedIndices.length} ready). ${waitDecision.reason}`
+        });
+        return;
+      }
+
+      if (waitDecision.waitMs > 0) {
+        const continued = await sleepCancellable(
+          waitDecision.waitMs,
+          abortController.signal,
+          (remainingSeconds) => {
+            if (runId !== batchRunIdRef.current) return;
+            setBatchState((prev) => ({
+              ...prev,
+              currentChunkIndex: idx,
+              waitingSeconds: remainingSeconds,
+              waitingReason: waitDecision.reason
+            }));
+          }
+        );
+        if (!continued || runId !== batchRunIdRef.current || abortController.signal.aborted) {
+          return;
+        }
+      }
+
+      setBatchState((prev) => ({
+        ...prev,
+        currentChunkIndex: idx,
+        waitingSeconds: 0,
+        waitingReason: null
+      }));
+
+      let processed = false;
+      for (let attempt = 0; attempt <= 2; attempt++) {
+        if (runId !== batchRunIdRef.current || abortController.signal.aborted) {
+          return;
+        }
+
+        try {
+          await ensureChunkAudio(idx, true);
+          pacer.recordRequest(chunk.charCount);
+          completedCount += 1;
+          remainingQueue = remainingQueue.filter((q) => q !== idx);
+          setBatchState((prev) => ({
+            ...prev,
+            completedCount,
+            queuedIndices: remainingQueue,
+            waitingSeconds: 0,
+            waitingReason: null
+          }));
+          processed = true;
+          break;
+        } catch (err: any) {
+          if (
+            runId !== batchRunIdRef.current ||
+            abortController.signal.aborted ||
+            err?.message === 'cancelled'
+          ) {
+            return;
+          }
+
+          const handling = pacer.handleApiError(err, attempt);
+          if (handling.action === 'retry_after_wait') {
+            const continued = await sleepCancellable(
+              handling.waitMs,
+              abortController.signal,
+              (remainingSeconds) => {
+                if (runId !== batchRunIdRef.current) return;
+                setBatchState((prev) => ({
+                  ...prev,
+                  currentChunkIndex: idx,
+                  waitingSeconds: remainingSeconds,
+                  waitingReason: handling.reason
+                }));
+              }
+            );
+            if (!continued || runId !== batchRunIdRef.current || abortController.signal.aborted) {
+              return;
+            }
+            setBatchState((prev) => ({
+              ...prev,
+              waitingSeconds: 0,
+              waitingReason: null
+            }));
+            continue;
+          }
+
+          if (handling.action === 'stop_daily' || handling.action === 'stop_fatal') {
+            setChunks((prev) =>
+              prev.map((c, i) =>
+                i === idx ? { ...c, status: 'error', error: err?.message } : c
+              )
+            );
+            setBatchState({
+              isRunning: false,
+              totalCount: sortedIndices.length,
+              completedCount,
+              skippedCount,
+              failedCount: failedCount + 1,
+              currentChunkIndex: null,
+              queuedIndices: [],
+              waitingSeconds: 0,
+              waitingReason: null,
+              stoppedByUser: false,
+              statusMessage: `Batch stopped (${completedCount + skippedCount}/${sortedIndices.length} ready): ${handling.message}`
+            });
+            showError(err);
+            return;
+          }
+
+          // Non-fatal single-chunk error: record failure and continue remaining sections
+          failedCount += 1;
+          remainingQueue = remainingQueue.filter((q) => q !== idx);
+          setChunks((prev) =>
+            prev.map((c, i) =>
+              i === idx ? { ...c, status: 'error', error: err?.message } : c
+            )
+          );
+          setBatchState((prev) => ({
+            ...prev,
+            failedCount,
+            queuedIndices: remainingQueue
+          }));
+          processed = true;
+          break;
+        }
+      }
+
+      if (!processed && runId === batchRunIdRef.current && !abortController.signal.aborted) {
+        failedCount += 1;
+        remainingQueue = remainingQueue.filter((q) => q !== idx);
+        setBatchState((prev) => ({
+          ...prev,
+          failedCount,
+          queuedIndices: remainingQueue
+        }));
+      }
+    }
+
+    if (runId === batchRunIdRef.current && !abortController.signal.aborted) {
+      const ready = completedCount + skippedCount;
+      const summary =
+        failedCount > 0
+          ? `Batch complete: ${ready}/${sortedIndices.length} ready, ${failedCount} failed.`
+          : `Batch complete: ${ready}/${sortedIndices.length} ready for playback.`;
+      setBatchState({
+        isRunning: false,
+        totalCount: sortedIndices.length,
+        completedCount,
+        skippedCount,
+        failedCount,
+        currentChunkIndex: null,
+        queuedIndices: [],
+        waitingSeconds: 0,
+        waitingReason: null,
+        stoppedByUser: false,
+        statusMessage: summary
+      });
     }
   };
 
   // Play a specific chunk
   const playChunk = async (chunkIndex: number) => {
     if (chunkIndex < 0 || chunkIndex >= chunks.length) return;
+    cancelGenerationRef.current = false;
+    lookaheadRunIdRef.current++;
     setActiveChunkIndex(chunkIndex);
+    setPlayingChunkIndex(chunkIndex);
+    setLookaheadReady(false);
     setIsLoading(true);
 
     try {
-      const audioUrl = await ensureChunkAudio(chunkIndex);
+      const audioUrl = await ensureChunkAudio(chunkIndex, false);
+      if (!audioUrl) return;
       if (audioRef.current) {
-        audioRef.current.src = audioUrl;
+        if (audioRef.current.src !== audioUrl) {
+          audioRef.current.src = audioUrl;
+        }
         audioRef.current.playbackRate = playbackSpeed;
         await audioRef.current.play();
         setIsPlaying(true);
       }
 
-      // Trigger 1-chunk lookahead pre-buffering
-      triggerLookaheadBuffering(chunkIndex);
+      // Only trigger lookahead pre-buffering if autoAdvance is enabled!
+      if (autoAdvance) {
+        triggerLookaheadBuffering(chunkIndex);
+      }
     } catch (err: any) {
-      alert(`Audio generation error: ${err.message}`);
+      if (err.message === 'cancelled') {
+        console.log('Audio generation cancelled.');
+        return;
+      }
+      console.error('Audio playback error:', err);
+      showError(err, () => playChunk(chunkIndex));
       setChunks((prev) =>
         prev.map((c, i) => (i === chunkIndex ? { ...c, status: 'error', error: err.message } : c))
       );
     } finally {
       setIsLoading(false);
+    }
+  };
+
+  // Select a chunk for inspection/reading without playing or generating audio
+  const selectChunk = (chunkIndex: number) => {
+    if (chunkIndex < 0 || chunkIndex >= chunks.length) return;
+    setActiveChunkIndex(chunkIndex);
+    if (!isPlaying) {
+      setCurrentTime(0);
+      setDuration(0);
     }
   };
 
@@ -369,9 +1184,12 @@ export const App: React.FC = () => {
     if (isPlaying) {
       pauseAudio();
     } else {
-      if (audioRef.current && audioRef.current.src) {
+      if (playingChunkIndex === activeChunkIndex && audioRef.current && audioRef.current.src) {
         audioRef.current.play();
         setIsPlaying(true);
+        if (autoAdvance) {
+          triggerLookaheadBuffering(activeChunkIndex);
+        }
       } else {
         playChunk(activeChunkIndex);
       }
@@ -382,19 +1200,36 @@ export const App: React.FC = () => {
   const handleTimeUpdate = () => {
     if (audioRef.current) {
       setCurrentTime(audioRef.current.currentTime);
+      const dur = audioRef.current.duration;
+      if (Number.isFinite(dur) && dur > 0 && (!Number.isFinite(duration) || duration === 0)) {
+        setDuration(dur);
+      }
     }
   };
 
   const handleLoadedMetadata = () => {
     if (audioRef.current) {
-      setDuration(audioRef.current.duration);
+      const dur = audioRef.current.duration;
+      if (Number.isFinite(dur) && dur > 0) {
+        setDuration(dur);
+      }
+    }
+  };
+
+  const handleDurationChange = () => {
+    if (audioRef.current) {
+      const dur = audioRef.current.duration;
+      if (Number.isFinite(dur) && dur > 0) {
+        setDuration(dur);
+      }
     }
   };
 
   const handleAudioEnded = () => {
     setIsPlaying(false);
-    if (autoAdvance && activeChunkIndex + 1 < chunks.length) {
-      playChunk(activeChunkIndex + 1);
+    const currentIdx = playingChunkIndex !== null ? playingChunkIndex : activeChunkIndex;
+    if (autoAdvance && currentIdx + 1 < chunks.length) {
+      playChunk(currentIdx + 1);
     }
   };
 
@@ -418,14 +1253,26 @@ export const App: React.FC = () => {
   };
 
   const handlePrevChunk = () => {
-    if (activeChunkIndex > 0) {
-      playChunk(activeChunkIndex - 1);
+    const currentIdx = isPlaying && playingChunkIndex !== null ? playingChunkIndex : activeChunkIndex;
+    if (currentIdx > 0) {
+      const prevIdx = currentIdx - 1;
+      if (isPlaying) {
+        playChunk(prevIdx);
+      } else {
+        selectChunk(prevIdx);
+      }
     }
   };
 
   const handleNextChunk = () => {
-    if (activeChunkIndex + 1 < chunks.length) {
-      playChunk(activeChunkIndex + 1);
+    const currentIdx = isPlaying && playingChunkIndex !== null ? playingChunkIndex : activeChunkIndex;
+    if (currentIdx + 1 < chunks.length) {
+      const nextIdx = currentIdx + 1;
+      if (isPlaying) {
+        playChunk(nextIdx);
+      } else {
+        selectChunk(nextIdx);
+      }
     }
   };
 
@@ -434,7 +1281,7 @@ export const App: React.FC = () => {
     if (audioRef.current) {
       audioRef.current.playbackRate = newSpeed;
     }
-    window.electronAPI.saveConfig({ playbackSpeed: newSpeed });
+    api.saveConfig({ playbackSpeed: newSpeed });
   };
 
   const handleChangeVolume = (newVol: number) => {
@@ -458,20 +1305,30 @@ export const App: React.FC = () => {
   const handleToggleAutoAdvance = () => {
     const nextVal = !autoAdvance;
     setAutoAdvance(nextVal);
-    window.electronAPI.saveConfig({ autoAdvance: nextVal });
+    api.saveConfig({ autoAdvance: nextVal });
   };
 
-  // Google OAuth Login
-  const handleGoogleLogin = async () => {
+  // Google OAuth Login & Reset
+  const handleGoogleLogin = async (onSuccess?: () => void) => {
+    setIsLoggingIn(true);
     try {
-      const res = await window.electronAPI.startAuthLogin();
-      if (res.success) {
-        checkAuthStatus();
-      } else if (res.error) {
-        alert(`Authentication error: ${res.error}`);
-      }
+      await executeGoogleLogin({
+        startAuthLogin: () => api.startAuthLogin(),
+        checkAuthStatus,
+        showError,
+        onSuccess
+      });
+    } finally {
+      setIsLoggingIn(false);
+    }
+  };
+
+  const handleResetGoogleAuth = async () => {
+    try {
+      await api.resetAuth();
+      await checkAuthStatus();
     } catch (e: any) {
-      alert(`Login failed: ${e.message}`);
+      showError(`Failed to reset Google authorization: ${e.message}`);
     }
   };
 
@@ -481,31 +1338,59 @@ export const App: React.FC = () => {
     const assignments: Record<string, string> = {};
     const available = voices.filter((v) => v.id !== config.narratorVoice);
 
-    currentDoc.characters.forEach((char, idx) => {
+    // Prioritize main characters with highest dialogue frequency
+    const sortedChars = [...currentDoc.characters].sort((a, b) => {
+      const countA = characterFrequencies[a] || 0;
+      const countB = characterFrequencies[b] || 0;
+      if (countB !== countA) return countB - countA;
+      return a.localeCompare(b);
+    });
+
+    sortedChars.forEach((char, idx) => {
       const voice = available[idx % available.length] || voices[0];
       assignments[char] = voice.id;
     });
 
     const updatedConfig = { ...config, voiceAssignments: assignments };
     setConfig(updatedConfig);
-    window.electronAPI.saveConfig({ voiceAssignments: assignments });
+    api.saveConfig({ voiceAssignments: assignments });
   };
 
-  const handleAssignVoice = (char: string, voice: string) => {
-    const updated = { ...config.voiceAssignments, [char]: voice };
-    setConfig({ ...config, voiceAssignments: updated });
-    window.electronAPI.saveConfig({ voiceAssignments: updated });
+  const handleAssignVoice = (char: string, voice: string, displayName?: string) => {
+    const updatedAssignments = { ...config.voiceAssignments, [char]: voice };
+    const updatedLabels = displayName
+      ? { ...(config.voiceLabels || {}), [voice]: displayName }
+      : config.voiceLabels;
+    setConfig((prev) => ({
+      ...prev,
+      voiceAssignments: updatedAssignments,
+      ...(updatedLabels ? { voiceLabels: updatedLabels } : {})
+    }));
+    api.saveConfig({
+      voiceAssignments: updatedAssignments,
+      ...(updatedLabels ? { voiceLabels: updatedLabels } : {})
+    });
   };
 
-  const handleChangeNarratorVoice = (voice: string) => {
-    setConfig({ ...config, narratorVoice: voice });
-    window.electronAPI.saveConfig({ narratorVoice: voice });
+  const handleChangeNarratorVoice = (voice: string, displayName?: string) => {
+    const updatedLabels = displayName
+      ? { ...(config.voiceLabels || {}), [voice]: displayName }
+      : config.voiceLabels;
+    setConfig((prev) => ({
+      ...prev,
+      narratorVoice: voice,
+      ...(updatedLabels ? { voiceLabels: updatedLabels } : {})
+    }));
+    api.saveConfig({
+      narratorVoice: voice,
+      ...(updatedLabels ? { voiceLabels: updatedLabels } : {})
+    });
   };
 
   const handleToggleSingleNarratorMode = () => {
     const nextVal = !config.singleNarratorMode;
     setConfig({ ...config, singleNarratorMode: nextVal });
-    window.electronAPI.saveConfig({ singleNarratorMode: nextVal });
+    api.saveConfig({ singleNarratorMode: nextVal });
   };
 
   return (
@@ -515,6 +1400,7 @@ export const App: React.FC = () => {
         ref={audioRef}
         onTimeUpdate={handleTimeUpdate}
         onLoadedMetadata={handleLoadedMetadata}
+        onDurationChange={handleDurationChange}
         onEnded={handleAudioEnded}
       />
 
@@ -523,12 +1409,26 @@ export const App: React.FC = () => {
         scriptTitle={currentDoc?.title || ''}
         isRefreshing={isRefreshing}
         onRefresh={handleRefreshDoc}
+        onCleanOutline={api.cleanOutline ? () => setIsOutlineCleanDialogOpen(true) : undefined}
+        onExportPdf={() => setIsPdfExportDialogOpen(true)}
+        isExportingPdf={isExportingPdf}
+        pdfExportSuccess={pdfExportSuccess}
         onOpenDriveModal={() => setIsDriveModalOpen(true)}
         onOpenCastModal={() => setIsCastModalOpen(true)}
         onOpenSettingsModal={() => setIsSettingsModalOpen(true)}
-        onLoadSample={loadSampleScript}
+        onLoadSample={() => loadSampleScript()}
         isAuthenticated={authStatus.isAuthenticated}
+        onLogin={() => handleGoogleLogin()}
+        isLoggingIn={isLoggingIn}
         hasGoogleDoc={!!currentDoc && !currentDoc.id.startsWith('sample_')}
+        hasDocument={!!currentDoc}
+        showCostEstimates={config.showCostEstimates ?? true}
+        totalCostFormatted={documentCost?.formatted}
+        totalCostTooltip={
+          documentCost
+            ? `Est. total: ${documentCost.formatted} (Dramatist: ${documentCost.currencySymbol}${documentCost.llm.toFixed(4)}, TTS: ${documentCost.currencySymbol}${documentCost.tts.toFixed(4)})`
+            : undefined
+        }
       />
 
       {/* Main Two-Pane View */}
@@ -536,24 +1436,61 @@ export const App: React.FC = () => {
         {/* Left: Scene Outline & Chunk Status */}
         <SceneSidebar
           chunks={chunks}
+          audioRuntime={desktopAudio?.getAudioDurations ? audioRuntime : undefined}
+          isCheckingAudio={isCheckingAudio}
+          isExportingAudio={isExportingAudio}
+          onExportAudio={desktopAudio?.exportAudio ? handleExportAudio : undefined}
+          ignoreFormatting={currentDoc?.ignoreFormatting}
           activeChunkIndex={activeChunkIndex}
+          playingChunkIndex={playingChunkIndex}
           isPlaying={isPlaying}
-          onSelectChunk={playChunk}
+          onSelectChunk={selectChunk}
+          onPlayChunk={playChunk}
+          onRedoChunk={handleRedoChunk}
+          onRefreshChunk={handleRefreshChunk}
+          onCancelChunk={handleCancelGeneration}
+          batchState={batchState}
+          onStartBatchProcess={handleStartBatchProcess}
+          onStopBatchProcess={handleStopBatchProcess}
+          onDismissBatchStatus={() => setBatchState(INITIAL_BATCH_STATE)}
+          showCostEstimates={config.showCostEstimates ?? true}
+          totalCostFormatted={documentCost?.formatted}
+          totalCostTooltip={
+            documentCost
+              ? `Est. total: ${documentCost.formatted} (Dramatist: ${documentCost.currencySymbol}${documentCost.llm.toFixed(4)}, TTS: ${documentCost.currencySymbol}${documentCost.tts.toFixed(4)})`
+              : undefined
+          }
         />
 
         {/* Center: Script Reader */}
         <ScriptReader
           chunks={chunks}
           activeChunkIndex={activeChunkIndex}
-          onSelectChunk={playChunk}
+          playingChunkIndex={playingChunkIndex}
+          isPlaying={isPlaying}
+          onSelectChunk={selectChunk}
+          onPlayChunk={playChunk}
+          onRedoChunk={handleRedoChunk}
+          onRefreshChunk={handleRefreshChunk}
+          onCancelChunk={handleCancelGeneration}
           showDramatizedView={showDramatizedView}
           onToggleDramatizedView={() => setShowDramatizedView(!showDramatizedView)}
+          showCostEstimates={config.showCostEstimates ?? true}
+          costCurrency={config.costCurrency || 'GBP'}
+          dramatistModel={config.dramatistModel}
+          dramatistThinkingLevel={config.dramatistThinkingLevel}
+          livePrices={livePrices}
+          ttsModel={config.ttsModel}
         />
       </div>
 
       {/* Persistent Audio Player Bar */}
       <AudioPlayerBar
-        currentChunk={chunks[activeChunkIndex] || null}
+        currentChunk={
+          (isPlaying && playingChunkIndex !== null
+            ? chunks[playingChunkIndex]
+            : chunks[activeChunkIndex]) || null
+        }
         isPlaying={isPlaying}
         isLoading={isLoading}
         currentTime={currentTime}
@@ -565,6 +1502,7 @@ export const App: React.FC = () => {
         isLookaheadBuffering={isLookaheadBuffering}
         lookaheadReady={lookaheadReady}
         onPlayPause={handlePlayPause}
+        onCancel={() => handleCancelGeneration()}
         onSeek={handleSeek}
         onSkipBack10={handleSkipBack10}
         onSkipForward10={handleSkipForward10}
@@ -577,12 +1515,31 @@ export const App: React.FC = () => {
       />
 
       {/* Modals */}
+      {isOutlineCleanDialogOpen && currentDoc && (
+        <OutlineCleanDialog
+          docId={currentDoc.id}
+          title={currentDoc.title}
+          onClose={() => setIsOutlineCleanDialogOpen(false)}
+        />
+      )}
+
+      {isPdfExportDialogOpen && (
+        <PdfExportDialog
+          onCancel={() => setIsPdfExportDialogOpen(false)}
+          onExport={(omitWriterDetails) => {
+            setIsPdfExportDialogOpen(false);
+            void handleExportPdf(omitWriterDetails);
+          }}
+        />
+      )}
+
       <DrivePickerModal
         isOpen={isDriveModalOpen}
         onClose={() => setIsDriveModalOpen(false)}
         onLoadDocId={loadGoogleDoc}
         isAuthenticated={authStatus.isAuthenticated}
-        onLogin={handleGoogleLogin}
+        onLogin={() => handleGoogleLogin()}
+        onResetAuth={handleResetGoogleAuth}
         recentDocs={recentDocs}
       />
 
@@ -590,14 +1547,44 @@ export const App: React.FC = () => {
         isOpen={isCastModalOpen}
         onClose={() => setIsCastModalOpen(false)}
         characters={currentDoc?.characters || []}
+        characterFrequencies={characterFrequencies}
         voices={voices}
+        customVoices={config.customVoices || []}
+        onVoicesChanged={async () => {
+          const cfg = await api.getConfig();
+          setConfig(cfg);
+          await loadVoices();
+        }}
         narratorVoice={config.narratorVoice}
         onChangeNarratorVoice={handleChangeNarratorVoice}
         voiceAssignments={config.voiceAssignments}
+        voiceLabels={config.voiceLabels}
         onAssignVoice={handleAssignVoice}
         onAutoCast={handleAutoCast}
         singleNarratorMode={config.singleNarratorMode}
         onToggleSingleNarratorMode={handleToggleSingleNarratorMode}
+        baseLanguage={config.baseLanguage}
+        sampleText={config.voicePreviewSampleText}
+        onChangeSampleText={(text) => {
+          setConfig((prev) => ({ ...prev, voicePreviewSampleText: text }));
+          api.saveConfig({ voicePreviewSampleText: text });
+        }}
+        characterSearchTerms={config.characterSearchTerms}
+        onChangeCharacterSearchTerm={(castKey, term) => {
+          setConfig((prev) => {
+            const nextTerms = { ...(prev.characterSearchTerms || {}), [castKey]: term };
+            if (!term.trim()) {
+              delete nextTerms[castKey];
+            }
+            api.saveConfig({ characterSearchTerms: nextTerms });
+            return { ...prev, characterSearchTerms: nextTerms };
+          });
+        }}
+        linkCharacterSearchTerms={config.linkCharacterSearchTerms ?? true}
+        onToggleLinkCharacterSearchTerms={(linked) => {
+          setConfig((prev) => ({ ...prev, linkCharacterSearchTerms: linked }));
+          api.saveConfig({ linkCharacterSearchTerms: linked });
+        }}
       />
 
       <SettingsModal
@@ -605,21 +1592,40 @@ export const App: React.FC = () => {
         onClose={() => setIsSettingsModalOpen(false)}
         config={config}
         onSaveConfig={async (updates) => {
-          const saved = await window.electronAPI.saveConfig(updates);
+          const saved = await api.saveConfig(updates);
           setConfig(saved);
+          await loadVoices();
         }}
         authStatus={authStatus}
         onPickCredentials={async () => {
-          await window.electronAPI.pickCredentialsFile();
+          await api.pickCredentialsFile();
           checkAuthStatus();
         }}
+        onLogin={() => handleGoogleLogin()}
+        onResetAuth={handleResetGoogleAuth}
+        pricingStatus={pricingStatus}
+        onRefreshPricing={() => loadPricing(true)}
         onClearCache={async () => {
-          await window.electronAPI.clearCache();
+          await api.clearCache();
           if (chunks.length > 0) {
             const updated = await refreshChunksCacheStatus(chunks, config);
             setChunks(updated);
           }
         }}
+        onVoicesChanged={async () => {
+          const cfg = await api.getConfig();
+          setConfig(cfg);
+          await loadVoices();
+        }}
+      />
+
+      <ApiErrorModal
+        isOpen={isErrorModalOpen}
+        error={activeError}
+        onClose={() => setIsErrorModalOpen(false)}
+        onOpenSettings={() => setIsSettingsModalOpen(true)}
+        onRetry={retryAction}
+        onConnectGoogle={() => handleGoogleLogin(retryAction)}
       />
     </div>
   );

@@ -21,19 +21,22 @@ describe('End-to-End Workflow & Tiered Caching', () => {
     expect(characters).toContain('Miss Bryce');
 
     const scenes = partitionIntoScenes(processed);
-    expect(scenes.length).toBe(3); // Opening (Title), Sc. 1, Sc. 2
+    expect(scenes.length).toBe(2); // Sc. 1 (with Title banner), Sc. 2
 
     const chunks = partitionScenesIntoChunks(scenes, 'The Cloister Trial');
-    expect(chunks.length).toBe(3);
-    expect(chunks[0].title).toBe('Sc. 1: Opening');
-    expect(chunks[1].title).toBe('Sc. 1: Interior Ancient Cloisters, night.');
-    expect(chunks[2].title).toBe('Sc. 2: Exterior Library Roof, continuous.');
+    expect(chunks.length).toBe(1);
+    expect(chunks[0].sceneStart).toBe(1);
+    expect(chunks[0].sceneEnd).toBe(2);
+    expect(chunks[0].title).toBe('Sc. 1–2: Interior Ancient Cloisters, night.');
+    expect(chunks[0].elements[0].type).toBe('TITLE');
   });
 
   it('demonstrates selective cache invalidation when a scene is edited', () => {
-    // 1. Initial script
+    const longOpeningAction = 'Rain falls steadily across the empty courtyard outside the cafe window. '.repeat(32);
+    // 1. Initial script (two substantial scenes that live in separate chunks)
     const elementsV1 = [
       { type: 'SCENE_HEADING' as const, text: 'INT. CAFE - DAY' },
+      { type: 'ACTION' as const, text: longOpeningAction },
       { type: 'CHARACTER' as const, text: 'SAM' },
       { type: 'DIALOGUE' as const, text: 'Where is the file?' },
       { type: 'SCENE_HEADING' as const, text: 'EXT. ALLEY - CONTINUOUS' },
@@ -45,12 +48,14 @@ describe('End-to-End Workflow & Tiered Caching', () => {
     const scenes1 = partitionIntoScenes(p1);
     const chunks1 = partitionScenesIntoChunks(scenes1, 'Spy Thriller');
 
+    expect(chunks1.length).toBe(2);
     const scene1HashV1 = chunks1[0].contentHash;
     const scene2HashV1 = chunks1[1].contentHash;
 
     // 2. User edits scene 2 in Google Docs: changes Alex's line
     const elementsV2 = [
       { type: 'SCENE_HEADING' as const, text: 'INT. CAFE - DAY' },
+      { type: 'ACTION' as const, text: longOpeningAction },
       { type: 'CHARACTER' as const, text: 'SAM' },
       { type: 'DIALOGUE' as const, text: 'Where is the file?' },
       { type: 'SCENE_HEADING' as const, text: 'EXT. ALLEY - CONTINUOUS' },

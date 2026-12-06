@@ -5,58 +5,89 @@ import {
   Users,
   Settings,
   FileText,
+  FileDown,
   Cloud,
   CloudOff,
-  Check
+  Check,
+  Loader2,
+  ListFilter
 } from 'lucide-react';
 
 interface HeaderProps {
   scriptTitle: string;
   isRefreshing: boolean;
   onRefresh: () => void;
+  onCleanOutline?: () => void;
+  onExportPdf?: () => void;
+  isExportingPdf?: boolean;
+  pdfExportSuccess?: boolean;
   onOpenDriveModal: () => void;
   onOpenCastModal: () => void;
   onOpenSettingsModal: () => void;
   onLoadSample: () => void;
   isAuthenticated: boolean;
+  onLogin?: () => void | Promise<void>;
+  isLoggingIn?: boolean;
   hasGoogleDoc: boolean;
+  hasDocument?: boolean;
+  showCostEstimates?: boolean;
+  totalCostFormatted?: string;
+  totalCostTooltip?: string;
 }
 
 export const Header: React.FC<HeaderProps> = ({
   scriptTitle,
   isRefreshing,
   onRefresh,
+  onCleanOutline,
+  onExportPdf,
+  isExportingPdf = false,
+  pdfExportSuccess = false,
   onOpenDriveModal,
   onOpenCastModal,
   onOpenSettingsModal,
   onLoadSample,
   isAuthenticated,
-  hasGoogleDoc
+  onLogin,
+  isLoggingIn = false,
+  hasGoogleDoc,
+  hasDocument = false,
+  showCostEstimates,
+  totalCostFormatted,
+  totalCostTooltip
 }) => {
   return (
-    <header className="h-14 border-b border-script-border bg-script-panel px-4 flex items-center justify-between shrink-0 select-none">
+    <header className="h-14 border-b border-script-border bg-script-panel pl-24 pr-4 flex items-center justify-between shrink-0 select-none titlebar-drag">
       {/* Left: App Brand & Document Title */}
-      <div className="flex items-center space-x-3">
-        <div className="flex items-center space-x-2">
+      <div className="flex min-w-0 items-center space-x-3 pr-2 titlebar-no-drag">
+        <div className="flex shrink-0 items-center space-x-2">
           <span className="text-xl">🎧</span>
           <span className="font-bold text-lg tracking-tight text-white">TableRead</span>
-          <span className="text-xs px-2 py-0.5 rounded bg-blue-900/40 text-blue-400 border border-blue-700/50 font-medium">
+          <span className="hidden xl:inline text-xs px-2 py-0.5 rounded bg-blue-900/40 text-blue-400 border border-blue-700/50 font-medium">
             Gemini 3.8 TTS
           </span>
         </div>
 
         <div className="h-4 w-px bg-script-border" />
 
-        <div className="flex items-center space-x-2">
-          <FileText className="w-4 h-4 text-script-muted" />
+        <div className="flex min-w-0 items-center space-x-2">
+          <FileText className="w-4 h-4 shrink-0 text-script-muted" />
           <span className="font-semibold text-sm text-slate-200 truncate max-w-[280px]">
             {scriptTitle || 'No Script Loaded'}
           </span>
+          {showCostEstimates && totalCostFormatted && (
+            <span
+              className="text-[11px] px-2 py-0.5 rounded bg-amber-950/40 text-amber-300 border border-amber-700/50 font-mono font-medium ml-2 cursor-help"
+              title={totalCostTooltip}
+            >
+              Est. Total: {totalCostFormatted}
+            </span>
+          )}
         </div>
       </div>
 
       {/* Right: Actions & Tools */}
-      <div className="flex items-center space-x-2">
+      <div className="flex items-center space-x-2 titlebar-no-drag">
         {hasGoogleDoc && (
           <button
             onClick={onRefresh}
@@ -70,6 +101,44 @@ export const Header: React.FC<HeaderProps> = ({
           >
             <RotateCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin text-blue-400' : ''}`} />
             <span>{isRefreshing ? 'Checking...' : 'Refresh Doc'}</span>
+          </button>
+        )}
+
+        {hasGoogleDoc && onCleanOutline && (
+          <button
+            type="button"
+            onClick={onCleanOutline}
+            className="flex shrink-0 items-center gap-1.5 rounded-md border border-script-border bg-script-card px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-400"
+            title="Keep Heading 1 entries in the Google Docs outline"
+          >
+            <ListFilter className="h-3.5 w-3.5" />
+            Clean Outline
+          </button>
+        )}
+
+        {(hasDocument || !!scriptTitle) && onExportPdf && (
+          <button
+            onClick={onExportPdf}
+            disabled={isExportingPdf}
+            className={`flex items-center space-x-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-all ${
+              isExportingPdf
+                ? 'bg-emerald-600/30 text-emerald-300 border border-emerald-700/50 cursor-not-allowed'
+                : pdfExportSuccess
+                ? 'bg-emerald-900/50 text-emerald-300 border border-emerald-700/60'
+                : 'bg-script-card hover:bg-slate-700 text-slate-200 border border-script-border'
+            }`}
+            title="Convert screenplay to Fountain format and export as a formatted PDF"
+          >
+            {isExportingPdf ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-400" />
+            ) : pdfExportSuccess ? (
+              <Check className="w-3.5 h-3.5 text-emerald-400" />
+            ) : (
+              <FileDown className="w-3.5 h-3.5 text-emerald-400" />
+            )}
+            <span>
+              {isExportingPdf ? 'Exporting PDF...' : pdfExportSuccess ? 'PDF Saved' : 'Export PDF'}
+            </span>
           </button>
         )}
 
@@ -117,6 +186,25 @@ export const Header: React.FC<HeaderProps> = ({
               <Cloud className="w-3 h-3 mr-1" />
               Connected
             </span>
+          ) : onLogin ? (
+            <button
+              type="button"
+              onClick={() => onLogin()}
+              disabled={isLoggingIn}
+              className="flex items-center text-[11px] text-amber-400 bg-amber-950/40 hover:bg-amber-900/50 border border-amber-800/40 hover:border-amber-600/60 px-2 py-0.5 rounded-full transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-wait focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/70"
+              title={
+                isLoggingIn
+                  ? 'Waiting for Google sign-in in browser...'
+                  : 'Google Drive not connected — click to sign in with Google'
+              }
+            >
+              {isLoggingIn ? (
+                <Loader2 className="w-3 h-3 mr-1 animate-spin" />
+              ) : (
+                <CloudOff className="w-3 h-3 mr-1" />
+              )}
+              <span>{isLoggingIn ? 'Connecting...' : 'Drive Offline'}</span>
+            </button>
           ) : (
             <span
               className="flex items-center text-[11px] text-amber-400 bg-amber-950/40 border border-amber-800/40 px-2 py-0.5 rounded-full"

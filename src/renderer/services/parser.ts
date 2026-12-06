@@ -31,19 +31,28 @@ export function toTitleCase(str: string): string {
     .join(' ');
 }
 
-export function mapHeadingToElementType(heading: string, text: string): ScreenplayElementType {
-  const h = String(heading || '').toUpperCase();
-  if (h === 'HEADING1' || h === 'HEADING_1') return 'SCENE_HEADING';
-  if (h === 'HEADING2' || h === 'HEADING_2' || h === 'SUBTITLE') return 'ACTION';
-  if (h === 'HEADING3' || h === 'HEADING_3') return 'CHARACTER';
-  if (h === 'HEADING4' || h === 'HEADING_4') return 'PARENTHETICAL';
-  if (h === 'HEADING5' || h === 'HEADING_5') return 'DIALOGUE';
-  if (h === 'HEADING6' || h === 'HEADING_6') return 'TRANSITION';
+export function mapHeadingToElementType(
+  heading: string,
+  text: string,
+  isBodyText: boolean = true
+): ScreenplayElementType {
+  const h = String(heading || '').toUpperCase().replace(/[\s_-]/g, '');
+  if (h === 'HEADING1') return 'SCENE_HEADING';
+  if (h === 'HEADING2') return 'ACTION';
+  if (h === 'HEADING3') return 'CHARACTER';
+  if (h === 'HEADING4') return 'PARENTHETICAL';
+  if (h === 'HEADING5') return 'DIALOGUE';
+  if (h === 'HEADING6') return 'TRANSITION';
   if (h === 'TITLE') return 'TITLE';
 
   // Fallback: if text matches standard screenplay scene heading pattern
   if (text && /^(INT\.|EXT\.|INT\.\/EXT\.|INT\/EXT|I\/E\.?)\s+/i.test(text.trim())) {
     return 'SCENE_HEADING';
+  }
+
+  // Everything else in screenplay body is assumed to be Heading 2 (Action)
+  if (isBodyText) {
+    return 'ACTION';
   }
 
   return 'NORMAL';
@@ -134,6 +143,38 @@ export function normalizeParenthetical(rawText: string): string {
   return '(' + text + ')';
 }
 
+const UPPERCASE_WORD = /(?<![\p{L}\p{N}\p{M}])(\p{Lu}[\p{Lu}\p{M}]*(?:['’]\p{Lu}[\p{Lu}\p{M}]*)*)(?![\p{L}\p{N}\p{M}])([.!?])?/gu;
+const CONTRACTION_ENDING = /^(?:s|t|m|d|ll|re|ve)$/;
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/** "DON’T" → "Don’t", "O’CONNOR" → "O’Connor", "CAFÉ" → "Café". */
+function titleCaseUppercaseWord(word: string): string {
+  const parts = word.toLowerCase().split(/(['’])/);
+  return parts
+    .map((part, idx) => {
+      if (idx === 0) return part.charAt(0).toUpperCase() + part.slice(1);
+      if (idx % 2 === 1) return part; // the apostrophe itself
+      const beforeApostrophe = parts[idx - 2] || '';
+      const isNamePrefix = Array.from(beforeApostrophe).length === 1 && !CONTRACTION_ENDING.test(part);
+      return isNamePrefix ? part.charAt(0).toUpperCase() + part.slice(1) : part;
+    })
+    .join('');
+}
+
+/** Replaces a character name written in capitals (optionally possessive) with its display form. */
+function replaceUppercaseName(text: string, rawName: string, displayName: string): string {
+  const re = new RegExp(
+    '(?<![\\p{L}\\p{N}\\p{M}])' + escapeRegExp(rawName.toUpperCase()) + "(?:(['’])S)?(?![\\p{L}\\p{N}\\p{M}])",
+    'gu'
+  );
+  return text.replace(re, (_match, apostrophe?: string) =>
+    displayName + (apostrophe ? apostrophe + 's' : '')
+  );
+}
+
 export function normalizeActionProse(
   rawText: string,
   knownCharacters: Array<{ rawName: string; baseName: string; name: string }> = []
@@ -152,28 +193,21 @@ export function normalizeActionProse(
       const baseTitle = charInfo.baseName || toTitleCase(baseRaw);
 
       if (/^(THE|A|AN)\s+/i.test(charInfo.rawName)) {
-        const fullUpper = charInfo.rawName.toUpperCase();
-        const fullRe = new RegExp('\\b' + fullUpper + "(?:['’]S)?\\b", 'g');
-        text = text.replace(fullRe, (match) => {
-          const isPossessive = /['’]S$/i.test(match);
-          return toTitleCase(charInfo.rawName) + (isPossessive ? "'s" : '');
-        });
+        text = replaceUppercaseName(text, charInfo.rawName, toTitleCase(charInfo.rawName));
       }
 
       if (baseRaw) {
-        const baseUpper = baseRaw.toUpperCase();
-        const re = new RegExp('\\b' + baseUpper + "(?:['’]S)?\\b", 'g');
-        text = text.replace(re, (match) => {
-          const isPossessive = /['’]S$/i.test(match);
-          return baseTitle + (isPossessive ? "'s" : '');
-        });
+        text = replaceUppercaseName(text, baseRaw, baseTitle);
       }
     });
   }
 
-  text = text.replace(/\b([A-Z]{2,})\b(\.|\!|\?)?/g, (match, word, punct) => {
+  // A capitalised word runs across apostrophes and accented letters ("DON’T", "CAFÉ", "O’CONNOR"),
+  // so it is recased as one unit instead of leaving a stray capital after the break.
+  text = text.replace(UPPERCASE_WORD, (match, word, punct) => {
+    if (Array.from(word.replace(/['’]/g, '')).length < 2) return match;
     if (/^(TV|FBI|CIA|DNA|USA|UK|ID|DJ)$/.test(word)) return match;
-    const title = toTitleCase(word);
+    const title = titleCaseUppercaseWord(word);
     if (punct === '.' && word.length <= 6) {
       return title + '!';
     }
@@ -258,131 +292,482 @@ export function preProcessElements(
   };
 }
 
+export interface FountainTitlePageInfo {
+  title?: string;
+  credit?: string;
+  author?: string;
+  source?: string;
+  draftDate?: string;
+  contact?: string;
+  copyright?: string;
+  notes?: string;
+  otherLines: string[];
+}
+
+export function parseFountainTitlePage(elements: Array<{ type: string; text: string }>): {
+  info: FountainTitlePageInfo;
+  elements: ScreenplayElement[];
+} {
+  let title = '';
+  let credit = '';
+  let author = '';
+  let source = '';
+  let draftDate = '';
+  let contact = '';
+  let copyright = '';
+  let notes = '';
+  const otherLines: string[] = [];
+  let awaitingAuthor = false;
+  let currentKey: string | null = null;
+
+  for (const el of elements) {
+    const raw = (el.text || '').trim();
+    if (!raw) continue;
+
+    // Remove Fountain centered markers: > text < or > text
+    const cleanLine = raw.replace(/^>\s*/, '').replace(/\s*<$/, '').trim();
+
+    // Match Fountain Key: Value (including custom ~key: metadata)
+    const kvMatch = cleanLine.match(
+      /^(Title|Credit|Authors?|Source|Draft\s+date|Date|Contact|Copyright|Notes?|Revision|~[a-z0-9_]+):\s*(.*)$/i
+    );
+    if (kvMatch) {
+      awaitingAuthor = false;
+      const key = kvMatch[1].toLowerCase();
+      const val = kvMatch[2].trim();
+      if (key === 'title') {
+        currentKey = 'title';
+        title = val;
+      } else if (key === 'credit') {
+        currentKey = 'credit';
+        credit = val;
+      } else if (key.startsWith('author')) {
+        currentKey = 'author';
+        author = val;
+        if (!credit) credit = 'Written by';
+      } else if (key === 'source') {
+        currentKey = 'source';
+        source = val;
+      } else if (key === 'draft date' || key === 'date') {
+        currentKey = 'draftDate';
+        draftDate = val;
+      } else if (key === 'contact') {
+        currentKey = 'contact';
+        contact = val;
+      } else if (key === 'copyright') {
+        currentKey = 'copyright';
+        copyright = val;
+      } else if (key.startsWith('note')) {
+        currentKey = 'notes';
+        notes = val;
+      } else {
+        currentKey = 'other';
+      }
+      continue;
+    }
+
+    if (awaitingAuthor) {
+      author = author ? `${author} ${cleanLine}` : cleanLine;
+      awaitingAuthor = false;
+      currentKey = 'author';
+      continue;
+    }
+
+    // Continuation lines for multi-line Fountain title page keys (e.g. second author line)
+    if (currentKey === 'author') {
+      author = author ? `${author} ${cleanLine}` : cleanLine;
+      continue;
+    }
+    if (currentKey === 'contact') {
+      contact = contact ? `${contact}\n${cleanLine}` : cleanLine;
+      continue;
+    }
+    if (currentKey === 'source') {
+      source = source ? `${source} ${cleanLine}` : cleanLine;
+      continue;
+    }
+    if (currentKey === 'notes') {
+      notes = notes ? `${notes}\n${cleanLine}` : cleanLine;
+      continue;
+    }
+
+    // Check style TITLE
+    const s = String(el.type || '').toUpperCase().replace(/[\s_-]/g, '');
+    if (s === 'TITLE' && !title) {
+      title = cleanLine;
+      continue;
+    }
+
+    // Check standalone by / written by line
+    if (/^(by|written\s+by|screenplay\s+by)$/i.test(cleanLine)) {
+      credit = cleanLine.toLowerCase().startsWith('screenplay') ? 'Screenplay by' : 'Written by';
+      awaitingAuthor = true;
+      continue;
+    }
+
+    // Check inline 'written by ...'
+    if (/^(by|written\s+by|screenplay\s+by)\s*:?\s*(.+)$/i.test(cleanLine)) {
+      const byMatch = cleanLine.match(/^(?:by|written\s+by|screenplay\s+by)\s*:?\s*(.+)$/i);
+      credit = cleanLine.toLowerCase().startsWith('screenplay') ? 'Screenplay by' : 'Written by';
+      if (byMatch && byMatch[1]) {
+        author = byMatch[1].trim();
+      }
+      continue;
+    }
+
+    // Fallback: if title not yet found, first non-empty line is title
+    if (!title) {
+      title = cleanLine;
+    } else if (!author && !credit) {
+      author = cleanLine;
+      credit = 'Written by';
+    } else {
+      otherLines.push(cleanLine);
+    }
+  }
+
+  const titleElements: ScreenplayElement[] = [];
+  let idx = 0;
+
+  if (title) {
+    titleElements.push({
+      index: idx++,
+      type: 'TITLE',
+      raw: title,
+      clean: title.toUpperCase()
+    });
+  }
+
+  if (author) {
+    const cred = credit ? toTitleCase(credit) : 'Written by';
+    titleElements.push({
+      index: idx++,
+      type: 'TITLE',
+      raw: `${cred} ${author}`,
+      clean: `${cred} ${author}`
+    });
+  }
+
+  if (source) {
+    titleElements.push({
+      index: idx++,
+      type: 'TITLE',
+      raw: source,
+      clean: source
+    });
+  }
+
+  return {
+    info: {
+      title,
+      credit,
+      author,
+      source,
+      draftDate,
+      contact,
+      copyright,
+      notes,
+      otherLines
+    },
+    elements: titleElements
+  };
+}
+
+export function parseGoogleDocElements(
+  rawElements: Array<{ type: string; text: string }>,
+  defaultTitle?: string,
+  ignoreFormatting = false
+): {
+  processed: ScreenplayElement[];
+  characters: string[];
+  parsedTitle?: string;
+} {
+  if (ignoreFormatting) {
+    const processed = rawElements.flatMap((element, index): ScreenplayElement[] => {
+      const text = element.text.trim();
+      return text ? [{ index, type: 'ACTION', raw: text, clean: text }] : [];
+    });
+    return { processed, characters: [], parsedTitle: defaultTitle };
+  }
+
+  // 1. Find where the first scene heading begins
+  const firstSceneIndex = rawElements.findIndex((el) => {
+    const norm = String(el.type || '').toUpperCase().replace(/[\s_-]/g, '');
+    const isHeading1 = norm === 'HEADING1';
+    const isSlugline = /^(INT\.|EXT\.|INT\.\/EXT\.|INT\/EXT|I\/E\.?)\s+/i.test((el.text || '').trim());
+    return isHeading1 || isSlugline;
+  });
+
+  let titleElements: ScreenplayElement[] = [];
+  let parsedTitle: string | undefined = undefined;
+  let scriptBodyRaw: Array<{ type: string; text: string }> = [];
+
+  if (firstSceneIndex > 0) {
+    // Elements before the first scene heading belong to the Fountain title page
+    const titlePageRaw = rawElements.slice(0, firstSceneIndex);
+    const { info, elements: parsedTitleEls } = parseFountainTitlePage(titlePageRaw);
+    titleElements = parsedTitleEls;
+    if (info.title) {
+      parsedTitle = info.title;
+    }
+    scriptBodyRaw = rawElements.slice(firstSceneIndex);
+  } else if (firstSceneIndex === 0) {
+    scriptBodyRaw = rawElements;
+  } else {
+    // No scene headings found, treat all elements as body
+    scriptBodyRaw = rawElements;
+  }
+
+  const scriptBodyElements: Array<{ type: ScreenplayElementType; text: string }> = scriptBodyRaw.map((el) => ({
+    type: mapHeadingToElementType(el.type, el.text, true),
+    text: el.text
+  }));
+
+  // Pre-process body elements (identifies characters, normalizes sluglines, dialogue, action prose)
+  const { processed: bodyProcessed, characters } = preProcessElements(scriptBodyElements);
+
+  // Combine title page elements + processed screenplay elements
+  const allProcessed = [...titleElements, ...bodyProcessed];
+
+  return {
+    processed: allProcessed,
+    characters,
+    parsedTitle: parsedTitle || defaultTitle
+  };
+}
+
 export function partitionIntoScenes(elements: ScreenplayElement[]): ScreenplayScene[] {
   const scenes: ScreenplayScene[] = [];
   let currentScene: ScreenplayScene | null = null;
   let sceneCount = 0;
 
+  const firstSceneHeadingIndex = elements.findIndex((e) => e.type === 'SCENE_HEADING');
+
   for (let i = 0; i < elements.length; i++) {
     const el = elements[i];
 
-    if (el.type === 'SCENE_HEADING' || currentScene === null) {
-      if (el.type === 'SCENE_HEADING') {
-        sceneCount++;
-      }
+    if (el.type === 'SCENE_HEADING') {
+      sceneCount++;
       currentScene = {
-        sceneNumber: sceneCount > 0 ? sceneCount : 1,
-        slugline: el.type === 'SCENE_HEADING' ? el.clean : 'Opening',
-        rawSlugline: el.type === 'SCENE_HEADING' ? el.raw : 'Opening',
-        elements: []
+        sceneNumber: sceneCount,
+        slugline: el.clean,
+        rawSlugline: el.raw,
+        elements: [el]
       };
       scenes.push(currentScene);
+    } else if (currentScene === null) {
+      // Elements before the first scene heading
+      if (firstSceneHeadingIndex !== -1 && (el.type === 'TITLE' || el.type === 'TRANSITION')) {
+        // Defer title and transition banners to prepend to the first real scene
+      } else {
+        sceneCount++;
+        currentScene = {
+          sceneNumber: sceneCount,
+          slugline: 'Opening',
+          rawSlugline: 'Opening',
+          elements: [el]
+        };
+        scenes.push(currentScene);
+      }
+    } else {
+      currentScene.elements.push(el);
     }
+  }
 
-    currentScene.elements.push(el);
+  // Prepend any deferred title elements to the first scene if applicable
+  if (firstSceneHeadingIndex > 0 && scenes.length > 0) {
+    const titleElements = elements
+      .slice(0, firstSceneHeadingIndex)
+      .filter((e) => e.type === 'TITLE' || e.type === 'TRANSITION');
+    if (titleElements.length > 0) {
+      scenes[0].elements.unshift(...titleElements);
+    }
   }
 
   return scenes;
 }
 
-const MAX_SCENE_CHUNK_CHARS = 2000;
+const TARGET_MULTI_SCENE_CHUNK_CHARS = 2000;
+const MAX_SCENES_PER_CHUNK = 4;
+const MAX_SINGLE_SCENE_CHARS = 3800;
+const TARGET_LONG_SCENE_SPLIT_CHARS = 2400;
+const MIN_TRAILING_SUBCHUNK_CHARS = 400;
 
-export function partitionScenesIntoChunks(
-  scenes: ScreenplayScene[],
-  docTitle: string
+function computeSceneCharCount(elements: ScreenplayElement[]): number {
+  return elements.reduce((acc, el) => acc + el.clean.length + 2, 0);
+}
+
+function buildChunkFromScenes(
+  scenesGroup: ScreenplayScene[],
+  chunkIdx: number
+): ScreenplayChunk {
+  const firstScene = scenesGroup[0];
+  const lastScene = scenesGroup[scenesGroup.length - 1];
+  const elements = scenesGroup.flatMap((s) => s.elements);
+  const rawText = elements.map((e) => e.clean).join('\n\n');
+  const charCount = computeSceneCharCount(elements);
+  const isMultiScene = firstScene.sceneNumber !== lastScene.sceneNumber;
+
+  const id = isMultiScene
+    ? `chunk_${chunkIdx}_sc${firstScene.sceneNumber}-${lastScene.sceneNumber}`
+    : `chunk_${chunkIdx}_sc${firstScene.sceneNumber}`;
+
+  const title = isMultiScene
+    ? `Sc. ${firstScene.sceneNumber}–${lastScene.sceneNumber}: ${firstScene.slugline}`
+    : `Sc. ${firstScene.sceneNumber}: ${firstScene.slugline}`;
+
+  const slugline = scenesGroup.map((s) => s.slugline).join(' • ');
+
+  return {
+    id,
+    chunkIndex: chunkIdx,
+    partNumber: chunkIdx + 1,
+    sceneStart: firstScene.sceneNumber,
+    sceneEnd: lastScene.sceneNumber,
+    title,
+    slugline,
+    charCount,
+    elements,
+    rawText,
+    contentHash: simpleHash(rawText),
+    status: 'idle'
+  };
+}
+
+function splitLongSceneIntoChunks(
+  scene: ScreenplayScene,
+  sceneChars: number,
+  startingChunkIdx: number
 ): ScreenplayChunk[] {
-  const chunks: ScreenplayChunk[] = [];
-  let chunkIdx = 0;
+  const result: ScreenplayChunk[] = [];
+  const subSuffixes = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j'];
 
-  for (let s = 0; s < scenes.length; s++) {
-    const scene = scenes[s];
-    const sceneChars = scene.elements.reduce((acc, el) => acc + el.clean.length + 2, 0);
+  // Distribute elements into balanced sub-chunks so we don't leave a tiny tail stub
+  const numParts = Math.max(2, Math.ceil(sceneChars / TARGET_LONG_SCENE_SPLIT_CHARS));
+  const partBudget = Math.ceil(sceneChars / numParts);
 
-    // If scene is within normal budget, it is 1 chunk
-    if (sceneChars <= MAX_SCENE_CHUNK_CHARS) {
-      const rawText = scene.elements.map((e) => e.clean).join('\n\n');
-      const hash = simpleHash(rawText);
-      chunks.push({
-        id: `chunk_${chunkIdx}_sc${scene.sceneNumber}`,
+  const elementLengths = scene.elements.map((el) => el.clean.length + 2);
+  const suffixRemainingChars = new Array<number>(scene.elements.length + 1).fill(0);
+  for (let i = scene.elements.length - 1; i >= 0; i--) {
+    suffixRemainingChars[i] = suffixRemainingChars[i + 1] + elementLengths[i];
+  }
+
+  let currentSubElements: ScreenplayElement[] = [];
+  let currentSubChars = 0;
+  let subIndex = 0;
+  let chunkIdx = startingChunkIdx;
+
+  for (let e = 0; e < scene.elements.length; e++) {
+    const el = scene.elements[e];
+    const elLen = elementLengths[e];
+    const remaining = suffixRemainingChars[e];
+
+    const isNaturalBreak = el.type === 'ACTION' || el.type === 'CHARACTER';
+    const exceedsPartBudget = currentSubChars + elLen > partBudget;
+    const avoidsTinyStub = remaining >= MIN_TRAILING_SUBCHUNK_CHARS || currentSubChars + remaining > MAX_SINGLE_SCENE_CHARS;
+
+    if (
+      currentSubElements.length > 0 &&
+      isNaturalBreak &&
+      exceedsPartBudget &&
+      avoidsTinyStub
+    ) {
+      const subLetter = subSuffixes[subIndex] || `${subIndex + 1}`;
+      const rawText = currentSubElements.map((item) => item.clean).join('\n\n');
+      result.push({
+        id: `chunk_${chunkIdx}_sc${scene.sceneNumber}${subLetter}`,
         chunkIndex: chunkIdx,
         partNumber: chunkIdx + 1,
+        subPart: subLetter,
         sceneStart: scene.sceneNumber,
         sceneEnd: scene.sceneNumber,
-        title: `Sc. ${scene.sceneNumber}: ${scene.slugline}`,
+        title: `Sc. ${scene.sceneNumber}${subLetter}: ${scene.slugline}`,
         slugline: scene.slugline,
-        charCount: sceneChars,
-        elements: scene.elements,
+        charCount: currentSubChars,
+        elements: currentSubElements,
         rawText,
-        contentHash: hash,
+        contentHash: simpleHash(rawText),
         status: 'idle'
       });
       chunkIdx++;
-    } else {
-      // Long scene: smartly split at natural action/dialogue boundaries into sub-chunks
-      let currentSubElements: ScreenplayElement[] = [];
-      let currentSubChars = 0;
-      let subIndex = 0;
-      const subSuffixes = ['a', 'b', 'c', 'd', 'e', 'f', 'g'];
-
-      for (let e = 0; e < scene.elements.length; e++) {
-        const el = scene.elements[e];
-        const elLen = el.clean.length + 2;
-
-        // If we exceed target and have reached a natural break (after action or after dialogue turn)
-        if (
-          currentSubChars + elLen > MAX_SCENE_CHUNK_CHARS &&
-          currentSubElements.length > 0 &&
-          (el.type === 'ACTION' || el.type === 'CHARACTER')
-        ) {
-          const subLetter = subSuffixes[subIndex] || `${subIndex + 1}`;
-          const rawText = currentSubElements.map((item) => item.clean).join('\n\n');
-          chunks.push({
-            id: `chunk_${chunkIdx}_sc${scene.sceneNumber}${subLetter}`,
-            chunkIndex: chunkIdx,
-            partNumber: chunkIdx + 1,
-            subPart: subLetter,
-            sceneStart: scene.sceneNumber,
-            sceneEnd: scene.sceneNumber,
-            title: `Sc. ${scene.sceneNumber}${subLetter}: ${scene.slugline}`,
-            slugline: scene.slugline,
-            charCount: currentSubChars,
-            elements: currentSubElements,
-            rawText,
-            contentHash: simpleHash(rawText),
-            status: 'idle'
-          });
-          chunkIdx++;
-          subIndex++;
-          currentSubElements = [];
-          currentSubChars = 0;
-        }
-
-        currentSubElements.push(el);
-        currentSubChars += elLen;
-      }
-
-      if (currentSubElements.length > 0) {
-        const subLetter = subSuffixes[subIndex] || `${subIndex + 1}`;
-        const rawText = currentSubElements.map((item) => item.clean).join('\n\n');
-        chunks.push({
-          id: `chunk_${chunkIdx}_sc${scene.sceneNumber}${subLetter}`,
-          chunkIndex: chunkIdx,
-          partNumber: chunkIdx + 1,
-          subPart: subLetter,
-          sceneStart: scene.sceneNumber,
-          sceneEnd: scene.sceneNumber,
-          title: `Sc. ${scene.sceneNumber}${subLetter}: ${scene.slugline}`,
-          slugline: scene.slugline,
-          charCount: currentSubChars,
-          elements: currentSubElements,
-          rawText,
-          contentHash: simpleHash(rawText),
-          status: 'idle'
-        });
-        chunkIdx++;
-      }
+      subIndex++;
+      currentSubElements = [];
+      currentSubChars = 0;
     }
+
+    currentSubElements.push(el);
+    currentSubChars += elLen;
   }
+
+  if (currentSubElements.length > 0) {
+    const subLetter = subSuffixes[subIndex] || `${subIndex + 1}`;
+    const rawText = currentSubElements.map((item) => item.clean).join('\n\n');
+    result.push({
+      id: `chunk_${chunkIdx}_sc${scene.sceneNumber}${subLetter}`,
+      chunkIndex: chunkIdx,
+      partNumber: chunkIdx + 1,
+      subPart: subLetter,
+      sceneStart: scene.sceneNumber,
+      sceneEnd: scene.sceneNumber,
+      title: `Sc. ${scene.sceneNumber}${subLetter}: ${scene.slugline}`,
+      slugline: scene.slugline,
+      charCount: currentSubChars,
+      elements: currentSubElements,
+      rawText,
+      contentHash: simpleHash(rawText),
+      status: 'idle'
+    });
+  }
+
+  return result;
+}
+
+export function partitionScenesIntoChunks(
+  scenes: ScreenplayScene[],
+  _docTitle: string
+): ScreenplayChunk[] {
+  const chunks: ScreenplayChunk[] = [];
+  let chunkIdx = 0;
+  let pendingGroup: ScreenplayScene[] = [];
+  let pendingChars = 0;
+
+  const flushPendingGroup = () => {
+    if (pendingGroup.length === 0) return;
+    chunks.push(buildChunkFromScenes(pendingGroup, chunkIdx));
+    chunkIdx++;
+    pendingGroup = [];
+    pendingChars = 0;
+  };
+
+  for (let s = 0; s < scenes.length; s++) {
+    const scene = scenes[s];
+    const sceneChars = computeSceneCharCount(scene.elements);
+
+    // Extra-long scene: finish the prior scene cleanly first, then split only this long scene
+    if (sceneChars > MAX_SINGLE_SCENE_CHARS) {
+      flushPendingGroup();
+      const subChunks = splitLongSceneIntoChunks(scene, sceneChars, chunkIdx);
+      chunks.push(...subChunks);
+      chunkIdx += subChunks.length;
+      continue;
+    }
+
+    // Adding this whole scene would exceed the multi-scene budget or scene cap:
+    // End early at the end of the previous scene rather than pushing on and cutting mid-scene.
+    const wouldExceedMultiBudget =
+      pendingGroup.length > 0 &&
+      (pendingChars + sceneChars > TARGET_MULTI_SCENE_CHUNK_CHARS ||
+        pendingGroup.length >= MAX_SCENES_PER_CHUNK);
+
+    if (wouldExceedMultiBudget) {
+      flushPendingGroup();
+    }
+
+    pendingGroup.push(scene);
+    pendingChars += sceneChars;
+  }
+
+  flushPendingGroup();
 
   return chunks;
 }
@@ -419,3 +804,35 @@ export function buildPromptText(elements: ScreenplayElement[]): string {
   }
   return lines.join('\n').trim();
 }
+
+/**
+ * Compute the dialogue frequency (number of dialogue elements spoken) for each character
+ * across the script scenes or element list.
+ */
+export function computeCharacterDialogueFrequencies(
+  scenesOrElements: Array<{ elements?: ScreenplayElement[] } | ScreenplayElement>
+): Record<string, number> {
+  const counts: Record<string, number> = {};
+  let currentSpeaker: string | null = null;
+
+  const elements: ScreenplayElement[] = Array.isArray(scenesOrElements)
+    ? scenesOrElements.flatMap((item: any) => item.elements || item)
+    : [];
+
+  for (const el of elements) {
+    if (!el) continue;
+    if (el.type === 'CHARACTER') {
+      const norm = normalizeCharacter(el.raw || el.clean || '');
+      currentSpeaker = norm.name;
+    } else if (el.type === 'DIALOGUE') {
+      if (currentSpeaker) {
+        counts[currentSpeaker] = (counts[currentSpeaker] || 0) + 1;
+      }
+    } else if (el.type === 'SCENE_HEADING') {
+      currentSpeaker = null;
+    }
+  }
+
+  return counts;
+}
+

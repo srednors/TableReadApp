@@ -9,7 +9,13 @@ describe('CacheManager', () => {
   const testDir = path.join(os.tmpdir(), 'tableread-test-cache');
 
   beforeEach(() => {
-    cacheManager = new CacheManager();
+    cacheManager = new CacheManager(testDir);
+  });
+
+  afterEach(() => {
+    try {
+      fs.rmSync(testDir, { recursive: true, force: true });
+    } catch {}
   });
 
   it('computes MD5 hashes consistently', () => {
@@ -44,5 +50,28 @@ describe('CacheManager', () => {
     expect(fs.existsSync(filePath)).toBe(true);
     expect(cacheManager.hasAudio(audioHash)).toBe(true);
     expect(cacheManager.getAudioPath(audioHash)).toBe(filePath);
+  });
+
+  it('saves and retrieves the last document snapshot', () => {
+    expect(cacheManager.getLastDocument()).toBeNull();
+
+    const sampleDoc = {
+      id: 'doc_12345',
+      title: 'Midnight Runner',
+      scenes: [{ sceneNumber: 1, heading: 'INT. CAFE - NIGHT', elements: [] }],
+      chunks: [{ id: 'chunk_1', index: 0, title: 'Scene 1', rawText: 'Hello', elements: [] }],
+      characters: ['NARRATOR', 'ALICE'],
+      totalChars: 100
+    };
+
+    const saved = cacheManager.saveLastDocument(sampleDoc);
+    expect(saved).toBe(true);
+
+    const retrieved = cacheManager.getLastDocument();
+    expect(retrieved).not.toBeNull();
+    expect(retrieved.id).toBe('doc_12345');
+    expect(retrieved.title).toBe('Midnight Runner');
+    expect(retrieved.characters).toEqual(['NARRATOR', 'ALICE']);
+    expect(retrieved.chunks.length).toBe(1);
   });
 });

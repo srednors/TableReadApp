@@ -1,12 +1,42 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import electron from 'vite-plugin-electron';
-import renderer from 'vite-plugin-electron-renderer';
 import path from 'node:path';
+import { buildSync } from 'esbuild';
+
+function buildPreload() {
+  buildSync({
+    entryPoints: ['src/preload/index.ts'],
+    bundle: true,
+    platform: 'node',
+    format: 'cjs',
+    outfile: 'dist-electron/preload.cjs',
+    external: ['electron']
+  });
+}
+
+function preloadBuilderPlugin() {
+  return {
+    name: 'preload-builder',
+    buildStart() {
+      buildPreload();
+    },
+    handleHotUpdate({ file, server }: any) {
+      if (file.includes('src/preload')) {
+        buildPreload();
+        server.ws.send({ type: 'full-reload' });
+      }
+    }
+  };
+}
+
+// Build preload immediately
+buildPreload();
 
 export default defineConfig({
   plugins: [
     react(),
+    preloadBuilderPlugin(),
     electron([
       {
         entry: 'src/main/index.ts',
@@ -22,27 +52,8 @@ export default defineConfig({
             }
           }
         }
-      },
-      {
-        entry: 'src/preload/index.ts',
-        onstart(options) {
-          options.reload();
-        },
-        vite: {
-          build: {
-            outDir: 'dist-electron',
-            rollupOptions: {
-              external: ['electron'],
-              output: {
-                entryFileNames: 'preload.mjs',
-                format: 'es'
-              }
-            }
-          }
-        }
       }
-    ]),
-    renderer()
+    ])
   ],
   resolve: {
     alias: {

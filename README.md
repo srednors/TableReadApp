@@ -10,6 +10,7 @@ A lightweight desktop application for reading and listening to screenplays from 
   - Open Google Docs directly via Google Drive file search or URL paste.
   - Automatic detection of Google OAuth credentials from `~/.screenplayReader/credentials`.
   - **Live Refresh with Differential Caching**: Make edits in your Google Doc, hit **Refresh Doc**, and only modified scenes are invalidated—unaltered scenes keep their cached audio.
+  - **Clean Outline** keeps Heading 1 entries in the original Google Docs outline.
 - **Smart Scene Chunking**:
   - Automatically parses screenplays into natural scene chunks (~500–1,500 characters).
   - Automatically splits extra-long scenes at natural action/dialogue boundaries into sub-parts (`Sc. 3a`, `Sc. 3b`).
@@ -50,6 +51,12 @@ npm run dev
 ```bash
 npm run build
 ```
+
+### Clean a Google Docs Outline
+
+On macOS, open the screenplay in Google Chrome with editing access and expand the outline of its first document tab. In Chrome, turn on **View → Developer → Allow JavaScript from Apple Events**. The first time you run the cleaner, macOS may ask whether TableRead can control Chrome.
+
+Load the same screenplay in TableRead and click **Clean Outline**. TableRead checks the outline against the document’s Heading 1 paragraphs, restores missing scene headings with Google Docs’ **Add to document outline** command, then removes other entries. **Stop** pauses after the current batch. **Retry** checks the document and live outline again. If TableRead cannot verify a scene heading for restoration, use the heading link and restore it in Google Docs before retrying.
 
 ---
 

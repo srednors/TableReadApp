@@ -1,33 +1,71 @@
 import React, { useEffect, useRef } from 'react';
 import { ScreenplayChunk, ScreenplayElement } from '../types/screenplay';
-import { Play, Sparkles } from 'lucide-react';
+import { Play, Sparkles, RotateCcw, RefreshCw, Square, Loader2 } from 'lucide-react';
+import type { DramatistThinkingLevel } from '../../shared/dramatistThinking';
+import type { LiveModelPrice } from '../../shared/livePricing';
+import { estimateChunkCost } from '../services/costEstimator';
 
 interface ScriptReaderProps {
   chunks: ScreenplayChunk[];
   activeChunkIndex: number;
+  playingChunkIndex?: number | null;
+  isPlaying?: boolean;
   onSelectChunk: (index: number) => void;
+  onPlayChunk?: (index: number) => void;
+  onRedoChunk?: (index: number, ttsOnly?: boolean) => void;
+  onRefreshChunk?: (index: number) => void;
+  onCancelChunk?: (index: number) => void;
   showDramatizedView: boolean;
   onToggleDramatizedView: () => void;
+  showCostEstimates?: boolean;
+  costCurrency?: string;
+  dramatistModel?: string;
+  dramatistThinkingLevel?: DramatistThinkingLevel;
+  livePrices?: Record<string, LiveModelPrice>;
+  ttsModel?: string;
 }
 
 export const ScriptReader: React.FC<ScriptReaderProps> = ({
   chunks,
   activeChunkIndex,
+  playingChunkIndex,
+  isPlaying,
   onSelectChunk,
+  onPlayChunk,
+  onRedoChunk,
+  onRefreshChunk,
+  onCancelChunk,
   showDramatizedView,
-  onToggleDramatizedView
+  onToggleDramatizedView,
+  showCostEstimates = true,
+  costCurrency = 'GBP',
+  dramatistModel,
+  dramatistThinkingLevel,
+  livePrices,
+  ttsModel
 }) => {
+  const scrollPaneRef = useRef<HTMLDivElement | null>(null);
   const activeChunkRef = useRef<HTMLDivElement | null>(null);
+  const activeChunkId = chunks[activeChunkIndex]?.id;
+  const isActivePlaybackChunk = playingChunkIndex === activeChunkIndex;
 
-  // Auto-scroll active chunk into view
   useEffect(() => {
-    if (activeChunkRef.current) {
-      activeChunkRef.current.scrollIntoView({
-        behavior: 'smooth',
-        block: 'center'
-      });
-    }
-  }, [activeChunkIndex]);
+    const pane = scrollPaneRef.current;
+    const section = activeChunkRef.current;
+    if (!pane || !section) return;
+
+    const viewportTop = pane.getBoundingClientRect().top + pane.clientTop;
+    const sectionBounds = section.getBoundingClientRect();
+    // Leave the viewport alone when the opening lines are already visible.
+    const openingHeight = Math.min(64, sectionBounds.height, pane.clientHeight);
+    if (sectionBounds.top >= viewportTop &&
+        sectionBounds.top + openingHeight <= viewportTop + pane.clientHeight) return;
+
+    pane.scrollTo({
+      top: pane.scrollTop + sectionBounds.top - viewportTop,
+      behavior: 'smooth'
+    });
+  }, [activeChunkIndex, activeChunkId, isActivePlaybackChunk]);
 
   if (chunks.length === 0) {
     return (
@@ -69,38 +107,136 @@ export const ScriptReader: React.FC<ScriptReaderProps> = ({
       </div>
 
       {/* Script Page View */}
-      <div className="flex-1 overflow-y-auto px-6 py-8 flex justify-center">
-        <div className="w-full max-w-3xl bg-script-paperDark border border-script-border/80 rounded-xl p-10 shadow-2xl screenplay-container select-text">
+      <div ref={scrollPaneRef} className="flex-1 overflow-y-auto px-6 py-8 flex justify-center">
+        <div className="w-full max-w-3xl px-8 py-6 screenplay-container select-text">
           {chunks.map((chunk, cIdx) => {
             const isActive = cIdx === activeChunkIndex;
+            const isTitleOnly = chunk.elements.length === 1 && chunk.elements[0].type === 'TITLE';
+
+            if (isTitleOnly) {
+              return (
+                <div
+                  key={chunk.id}
+                  ref={isActive ? activeChunkRef : null}
+                  onClick={() => onSelectChunk(cIdx)}
+                  className="text-center py-6 mb-10 cursor-pointer group"
+                >
+                  <h1 className="text-xl font-bold tracking-widest text-slate-100 uppercase">
+                    {chunk.elements[0].clean || chunk.elements[0].raw}
+                  </h1>
+                  <div className="w-12 h-0.5 bg-slate-700 mx-auto mt-3 transition-colors group-hover:bg-blue-500" />
+                </div>
+              );
+            }
+
+            const chunkCost = estimateChunkCost(chunk, {
+              dramatistModel,
+              dramatistThinkingLevel,
+              livePrices,
+              ttsModel,
+              currency: costCurrency
+            });
 
             return (
               <div
                 key={chunk.id}
                 ref={isActive ? activeChunkRef : null}
                 onClick={() => onSelectChunk(cIdx)}
-                className={`group relative p-6 -mx-6 rounded-xl transition-all mb-8 cursor-pointer ${
+                className={`group relative px-6 py-5 rounded-xl transition-all mb-6 cursor-pointer ${
                   isActive
-                    ? 'bg-blue-950/20 ring-1 ring-blue-500/40 shadow-inner'
-                    : 'hover:bg-slate-900/30'
+                    ? 'bg-blue-500/[0.08] border-l-4 border-blue-400'
+                    : 'hover:bg-white/[0.02] border-l-4 border-transparent'
                 }`}
               >
-                {/* Play button overlay on hover */}
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onSelectChunk(cIdx);
-                  }}
-                  className={`absolute right-4 top-4 px-2 py-1 rounded text-xs flex items-center space-x-1 transition-opacity ${
-                    isActive
-                      ? 'opacity-100 bg-blue-600 text-white'
-                      : 'opacity-0 group-hover:opacity-100 bg-script-card border border-script-border text-slate-300 hover:text-white'
-                  }`}
-                  title="Play this scene"
-                >
-                  <Play className="w-3 h-3 fill-current" />
-                  <span>{isActive ? 'Active' : 'Play'}</span>
-                </button>
+                {/* Actions & Cost overlay on hover or active */}
+                <div className="absolute right-4 top-4 flex flex-col items-end space-y-1 z-10">
+                  <div
+                    className={`flex items-center space-x-1.5 transition-opacity ${
+                      isActive || chunk.status === 'generating_dramatist' || chunk.status === 'generating_tts'
+                        ? 'opacity-100'
+                        : 'opacity-0 group-hover:opacity-100'
+                    }`}
+                  >
+                    {/* Refresh Section Button */}
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onRefreshChunk?.(cIdx);
+                      }}
+                      className="p-1.5 rounded bg-script-card/90 border border-script-border text-slate-300 hover:text-white hover:bg-slate-700/80 transition-all text-xs"
+                      title="Refresh this section from Google Doc (discards old cache)"
+                    >
+                      <RefreshCw className="w-3 h-3" />
+                    </button>
+
+                    {/* Redo Section Button */}
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onRedoChunk?.(cIdx, e.altKey);
+                      }}
+                      className="p-1.5 rounded bg-script-card/90 border border-script-border text-slate-300 hover:text-white hover:bg-slate-700/80 transition-all text-xs"
+                      title="Redo section (Regenerates AI dramatization & audio). Alt-click to redo TTS only."
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                    </button>
+
+                    {/* Play / Stop Button */}
+                    {chunk.status === 'generating_dramatist' || chunk.status === 'generating_tts' ? (
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onCancelChunk?.(cIdx);
+                        }}
+                        className="px-2.5 py-1 rounded text-xs flex items-center space-x-1 bg-amber-600/90 hover:bg-rose-600 text-white transition-all group/stop"
+                        title="Click to cancel generation"
+                      >
+                        <Loader2 className="w-3 h-3 animate-spin group-hover/stop:hidden" />
+                        <Square className="w-3 h-3 fill-current hidden group-hover/stop:block" />
+                        <span>{chunk.status === 'generating_dramatist' ? 'Dramatizing...' : 'Synthesizing...'}</span>
+                      </button>
+                    ) : (
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (onPlayChunk) {
+                            onPlayChunk(cIdx);
+                          } else {
+                            onSelectChunk(cIdx);
+                          }
+                        }}
+                        className={`px-2 py-1 rounded text-xs flex items-center space-x-1 transition-all ${
+                          (playingChunkIndex !== undefined && playingChunkIndex !== null ? cIdx === playingChunkIndex : isActive) && isPlaying
+                            ? 'bg-blue-600 text-white'
+                            : isActive
+                            ? 'bg-blue-600/80 text-white hover:bg-blue-600'
+                            : 'bg-script-card border border-script-border text-slate-300 hover:text-white'
+                        }`}
+                        title="Play this scene"
+                      >
+                        <Play className="w-3 h-3 fill-current" />
+                        <span>
+                          {(playingChunkIndex !== undefined && playingChunkIndex !== null ? cIdx === playingChunkIndex : isActive) && isPlaying
+                            ? 'Playing'
+                            : 'Play'}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+
+                  {showCostEstimates && (
+                    <div
+                      className={`text-[10px] font-mono transition-opacity text-slate-400 bg-script-panel/90 border border-script-border/80 px-1.5 py-0.5 rounded shadow-sm select-none pointer-events-auto ${
+                        isActive
+                          ? 'opacity-100 text-slate-300 border-blue-500/40 bg-blue-950/20'
+                          : 'opacity-70 group-hover:opacity-100'
+                      }`}
+                      title={`Estimated generation cost: ${chunkCost.formatted} (Dramatist: ${chunkCost.currencySymbol}${chunkCost.llm.toFixed(4)}, TTS Speech: ${chunkCost.currencySymbol}${chunkCost.tts.toFixed(4)})`}
+                    >
+                      ~{chunkCost.formatted}
+                    </div>
+                  )}
+                </div>
 
                 {showDramatizedView && chunk.dramatistText ? (
                   /* Dramatized TTS View */
