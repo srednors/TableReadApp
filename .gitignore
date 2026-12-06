@@ -4,3 +4,15 @@ dist-electron
 release
 .DS_Store
 *.log
+
+# Local secrets and credentials: never commit
+credentials.json
+token.json
+.env
+.env.*
+*.pem
+*.p12
+config.json
+
+# Sync and tool leftovers
+.rclone-*
