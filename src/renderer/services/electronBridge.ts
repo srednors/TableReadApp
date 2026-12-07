@@ -134,6 +134,9 @@ export const browserMockAPI = {
   exportPdf: async () => {
     throw new Error('Screenplay PDF export is available in Desktop Electron mode.');
   },
+  exportKindle: async () => {
+    throw new Error('Kindle export is available in Desktop Electron mode.');
+  },
 
   dramatize: async (
     promptText: string,

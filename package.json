@@ -49,6 +49,7 @@
     }
   },
   "dependencies": {
+    "fflate": "0.8.2",
     "google-auth-library": "^9.14.0",
     "googleapis": "^144.0.0",
     "lucide-react": "^0.441.0",

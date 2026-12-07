@@ -3,6 +3,7 @@ import {
   AppConfig,
   ScreenplayChunk,
   ScreenplayDocument,
+  type ScreenplayExportFormat,
   VoiceOption,
   ScreenplayElementType
 } from './types/screenplay';
@@ -13,6 +14,7 @@ import {
   buildPromptText,
   simpleHash,
   parseGoogleDocElements,
+  getOpeningAuthorCredit,
   computeCharacterDialogueFrequencies
 } from './services/parser';
 import { SAMPLE_SCREENPLAY_ELEMENTS } from './services/sampleScript';
@@ -25,7 +27,7 @@ import { VoiceCastingModal } from './components/VoiceCastingModal';
 import { DrivePickerModal } from './components/DrivePickerModal';
 import { SettingsModal } from './components/SettingsModal';
 import { ApiErrorModal } from './components/ApiErrorModal';
-import { PdfExportDialog } from './components/PdfExportDialog';
+import { ScreenplayExportDialog } from './components/ScreenplayExportDialog';
 import { OutlineCleanDialog } from './components/OutlineCleanDialog';
 import { bridge } from './services/electronBridge';
 import { estimateDocumentCost } from './services/costEstimator';
@@ -47,7 +49,7 @@ function buildGoogleDocument(
   fallbackTitle: string,
   ignoreFormatting = false
 ): ScreenplayDocument {
-  const { processed, characters, parsedTitle } = parseGoogleDocElements(doc.elements, doc.title, ignoreFormatting);
+  const { processed, characters, parsedTitle, parsedAuthor } = parseGoogleDocElements(doc.elements, doc.title, ignoreFormatting);
   const title = parsedTitle || doc.title || fallbackTitle;
   const scenes = partitionIntoScenes(processed);
   const chunks = partitionScenesIntoChunks(scenes, title);
@@ -62,6 +64,7 @@ function buildGoogleDocument(
   return {
     id: doc.id,
     title,
+    author: parsedAuthor,
     revisionId: doc.revisionId,
     ignoreFormatting,
     scenes,
@@ -130,14 +133,14 @@ export const App: React.FC = () => {
   const [chunks, setChunks] = useState<ScreenplayChunk[]>([]);
   const [activeChunkIndex, setActiveChunkIndex] = useState<number>(0);
   const [isRefreshing, setIsRefreshing] = useState(false);
-  const [isExportingPdf, setIsExportingPdf] = useState(false);
+  const [isExportingScreenplay, setIsExportingScreenplay] = useState(false);
   const [isExportingAudio, setIsExportingAudio] = useState(false);
   const [audioCheck, setAudioCheck] = useState<{
     key: string;
     durations: (number | null)[] | null;
     checking: boolean;
   }>();
-  const [pdfExportSuccess, setPdfExportSuccess] = useState(false);
+  const [screenplayExportSuccess, setScreenplayExportSuccess] = useState(false);
   const [showDramatizedView, setShowDramatizedView] = useState(false);
 
   // Playback State
@@ -158,7 +161,7 @@ export const App: React.FC = () => {
 
   // Modal Visibility State
   const [isDriveModalOpen, setIsDriveModalOpen] = useState(false);
-  const [isPdfExportDialogOpen, setIsPdfExportDialogOpen] = useState(false);
+  const [isScreenplayExportDialogOpen, setIsScreenplayExportDialogOpen] = useState(false);
   const [isOutlineCleanDialogOpen, setIsOutlineCleanDialogOpen] = useState(false);
   const [isCastModalOpen, setIsCastModalOpen] = useState(false);
   const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(false);
@@ -475,38 +478,39 @@ export const App: React.FC = () => {
     }
   };
 
-  // Export current screenplay to Fountain -> formatted PDF
-  const handleExportPdf = async (omitWriterDetails: boolean) => {
-    if (!currentDoc || isExportingPdf) return;
+  const handleExportScreenplay = async (format: ScreenplayExportFormat, omitWriterDetails: boolean, author: string) => {
+    if (!currentDoc || isExportingScreenplay) return;
 
-    setIsExportingPdf(true);
-    setPdfExportSuccess(false);
+    setIsExportingScreenplay(true);
+    setScreenplayExportSuccess(false);
     try {
-      if (!currentDoc.id.startsWith('sample_')) {
+      if (format === 'pdf' && !currentDoc.id.startsWith('sample_')) {
         const currentAuth = await checkAuthStatus();
         if (!currentAuth.isAuthenticated) {
           showError(
             new Error('Google Drive connection is required to export the formatted Google Doc to PDF. Please sign in to Google Drive to reconnect.'),
-            () => handleExportPdf(omitWriterDetails)
+            () => handleExportScreenplay(format, omitWriterDetails, author)
           );
           return;
         }
       }
 
-      const fallbackElements = currentDoc.scenes.flatMap((scene) =>
+      const elements = currentDoc.scenes.flatMap((scene) =>
         scene.elements.map((el) => ({ type: el.type, text: el.raw }))
       );
 
-      const res = await api.exportPdf({
-        docId: currentDoc.id,
+      const options = {
         title: currentDoc.title,
-        elements: fallbackElements,
+        elements,
         omitWriterDetails
-      });
+      };
+      const res = format === 'kindle'
+        ? await api.exportKindle({ ...options, author })
+        : await api.exportPdf({ ...options, docId: currentDoc.id });
 
       if (res?.success && !res.canceled) {
-        setPdfExportSuccess(true);
-        setTimeout(() => setPdfExportSuccess(false), 3000);
+        setScreenplayExportSuccess(true);
+        setTimeout(() => setScreenplayExportSuccess(false), 3000);
       }
     } catch (e: any) {
       if (
@@ -516,9 +520,9 @@ export const App: React.FC = () => {
       ) {
         await checkAuthStatus();
       }
-      showError(e, () => handleExportPdf(omitWriterDetails));
+      showError(e, () => handleExportScreenplay(format, omitWriterDetails, author));
     } finally {
-      setIsExportingPdf(false);
+      setIsExportingScreenplay(false);
     }
   };
 
@@ -1410,9 +1414,9 @@ export const App: React.FC = () => {
         isRefreshing={isRefreshing}
         onRefresh={handleRefreshDoc}
         onCleanOutline={api.cleanOutline ? () => setIsOutlineCleanDialogOpen(true) : undefined}
-        onExportPdf={() => setIsPdfExportDialogOpen(true)}
-        isExportingPdf={isExportingPdf}
-        pdfExportSuccess={pdfExportSuccess}
+        onExportScreenplay={() => setIsScreenplayExportDialogOpen(true)}
+        isExportingScreenplay={isExportingScreenplay}
+        screenplayExportSuccess={screenplayExportSuccess}
         onOpenDriveModal={() => setIsDriveModalOpen(true)}
         onOpenCastModal={() => setIsCastModalOpen(true)}
         onOpenSettingsModal={() => setIsSettingsModalOpen(true)}
@@ -1523,12 +1527,13 @@ export const App: React.FC = () => {
         />
       )}
 
-      {isPdfExportDialogOpen && (
-        <PdfExportDialog
-          onCancel={() => setIsPdfExportDialogOpen(false)}
-          onExport={(omitWriterDetails) => {
-            setIsPdfExportDialogOpen(false);
-            void handleExportPdf(omitWriterDetails);
+      {isScreenplayExportDialogOpen && (
+        <ScreenplayExportDialog
+          initialAuthor={currentDoc?.author || getOpeningAuthorCredit(currentDoc?.scenes[0]?.elements ?? [])}
+          onCancel={() => setIsScreenplayExportDialogOpen(false)}
+          onExport={(format, omitWriterDetails, author) => {
+            setIsScreenplayExportDialogOpen(false);
+            void handleExportScreenplay(format, omitWriterDetails, author);
           }}
         />
       )}

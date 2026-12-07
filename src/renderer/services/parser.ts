@@ -311,6 +311,7 @@ export function parseFountainTitlePage(elements: Array<{ type: string; text: str
   let title = '';
   let credit = '';
   let author = '';
+  let hasExplicitAuthor = false;
   let source = '';
   let draftDate = '';
   let contact = '';
@@ -343,7 +344,9 @@ export function parseFountainTitlePage(elements: Array<{ type: string; text: str
         credit = val;
       } else if (key.startsWith('author')) {
         currentKey = 'author';
-        author = val;
+        if (!hasExplicitAuthor) author = val;
+        else if (val) author = author ? `${author} & ${val}` : val;
+        hasExplicitAuthor = true;
         if (!credit) credit = 'Written by';
       } else if (key === 'source') {
         currentKey = 'source';
@@ -481,6 +484,7 @@ export function parseGoogleDocElements(
   processed: ScreenplayElement[];
   characters: string[];
   parsedTitle?: string;
+  parsedAuthor?: string;
 } {
   if (ignoreFormatting) {
     const processed = rawElements.flatMap((element, index): ScreenplayElement[] => {
@@ -500,6 +504,7 @@ export function parseGoogleDocElements(
 
   let titleElements: ScreenplayElement[] = [];
   let parsedTitle: string | undefined = undefined;
+  let parsedAuthor: string | undefined;
   let scriptBodyRaw: Array<{ type: string; text: string }> = [];
 
   if (firstSceneIndex > 0) {
@@ -507,6 +512,7 @@ export function parseGoogleDocElements(
     const titlePageRaw = rawElements.slice(0, firstSceneIndex);
     const { info, elements: parsedTitleEls } = parseFountainTitlePage(titlePageRaw);
     titleElements = parsedTitleEls;
+    parsedAuthor = info.author || undefined;
     if (info.title) {
       parsedTitle = info.title;
     }
@@ -532,8 +538,20 @@ export function parseGoogleDocElements(
   return {
     processed: allProcessed,
     characters,
-    parsedTitle: parsedTitle || defaultTitle
+    parsedTitle: parsedTitle || defaultTitle,
+    parsedAuthor
   };
+}
+
+export function getOpeningAuthorCredit(elements: ScreenplayElement[]): string {
+  for (const element of elements) {
+    if (element.type === 'SCENE_HEADING') break;
+    if (element.type !== 'TITLE') continue;
+    // Older cached documents store the rendered byline in their title elements.
+    const byline = element.raw.trim().match(/^(?:authors?\s*:\s*|(?:written\s+by|screenplay\s+by|by)(?:\s*:\s*|\s+))([\s\S]+)$/i);
+    if (byline) return byline[1].replace(/\s+/g, ' ').trim();
+  }
+  return '';
 }
 
 export function partitionIntoScenes(elements: ScreenplayElement[]): ScreenplayScene[] {

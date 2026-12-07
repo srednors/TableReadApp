@@ -6,7 +6,8 @@ import {
   VoiceSearchResult,
   ScreenplayDocument,
   AvailableModelsResult,
-  PdfExportOptions
+  PdfExportOptions,
+  KindleExportOptions
 } from './screenplay';
 import type { OutlineCleanProgress, OutlineCleanResult } from '../../shared/outlineClean';
 import type { LivePricingResult } from '../../shared/livePricing';
@@ -27,6 +28,7 @@ declare global {
       getLastDocument: () => Promise<ScreenplayDocument | null>;
       saveLastDocument: (doc: ScreenplayDocument) => Promise<boolean>;
       exportPdf: (options: PdfExportOptions) => Promise<{ success: boolean; canceled?: boolean; filePath?: string }>;
+      exportKindle: (options: KindleExportOptions) => Promise<{ success: boolean; canceled?: boolean; filePath?: string }>;
       exportAudio?: (title: string, audioHashes: string[]) => Promise<{ canceled: boolean; filePath?: string }>;
       dramatize: (
         promptText: string,

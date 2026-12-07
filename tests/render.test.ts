@@ -8,7 +8,7 @@ import { SceneSidebar } from '../src/renderer/components/SceneSidebar';
 import { ScriptReader } from '../src/renderer/components/ScriptReader';
 import { VoiceCastingModal } from '../src/renderer/components/VoiceCastingModal';
 import { SettingsModal } from '../src/renderer/components/SettingsModal';
-import { PdfExportDialog } from '../src/renderer/components/PdfExportDialog';
+import { ScreenplayExportDialog } from '../src/renderer/components/ScreenplayExportDialog';
 
 describe('UI Component Rendering', () => {
   it('renders Header without crashing', () => {
@@ -17,7 +17,7 @@ describe('UI Component Rendering', () => {
         scriptTitle: 'Test Screenplay',
         isRefreshing: false,
         onRefresh: () => {},
-        onExportPdf: () => {},
+        onExportScreenplay: () => {},
         onOpenDriveModal: () => {},
         onOpenCastModal: () => {},
         onOpenSettingsModal: () => {},
@@ -29,7 +29,7 @@ describe('UI Component Rendering', () => {
     );
     expect(html).toContain('TableRead');
     expect(html).toContain('Test Screenplay');
-    expect(html).toContain('Export PDF');
+    expect(html).toContain('>Export</span>');
   });
 
   it('renders AudioPlayerBar without crashing', () => {
@@ -61,11 +61,13 @@ describe('UI Component Rendering', () => {
     expect(html).toContain('0:00');
   });
 
-  it('offers writer-detail removal as an unchecked PDF export option', () => {
+  it('offers PDF and Kindle export with optional writer-detail removal', () => {
     const html = renderToStaticMarkup(
-      React.createElement(PdfExportDialog, { onCancel: () => {}, onExport: () => {} })
+      React.createElement(ScreenplayExportDialog, { onCancel: () => {}, onExport: () => {} })
     );
     expect(html).toContain('Omit writer details');
+    expect(html).toContain('value="pdf" selected=""');
+    expect(html).toContain('Kindle (.epub)');
     expect(html).toContain('type="checkbox"');
     expect(html).not.toContain('checked=');
   });
@@ -243,7 +245,7 @@ describe('UI Component Rendering', () => {
       scriptTitle: 'Test Screenplay',
       isRefreshing: false,
       onRefresh: () => {},
-      onExportPdf: () => {},
+      onExportScreenplay: () => {},
       onOpenDriveModal: () => {},
       onOpenCastModal: () => {},
       onOpenSettingsModal: () => {},

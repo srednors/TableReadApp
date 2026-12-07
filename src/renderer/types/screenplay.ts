@@ -150,6 +150,7 @@ export interface DriveFileItem {
 export interface ScreenplayDocument {
   id: string;
   title: string;
+  author?: string;
   revisionId?: string;
   ignoreFormatting?: boolean;
   scenes: ScreenplayScene[];
@@ -162,5 +163,14 @@ export interface PdfExportOptions {
   docId?: string;
   title?: string;
   elements?: Array<{ type: string; text: string }>;
+  omitWriterDetails?: boolean;
+}
+
+export type ScreenplayExportFormat = 'pdf' | 'kindle';
+
+export interface KindleExportOptions {
+  title: string;
+  author?: string;
+  elements: Array<{ type: ScreenplayElementType; text: string }>;
   omitWriterDetails?: boolean;
 }

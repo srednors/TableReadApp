@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { PdfExportOptions } from '../renderer/types/screenplay';
+import type { KindleExportOptions, PdfExportOptions } from '../renderer/types/screenplay';
 import type { OutlineCleanProgress } from '../shared/outlineClean';
 
 export const electronAPI = {
@@ -21,6 +21,8 @@ export const electronAPI = {
   saveLastDocument: (doc: any) => ipcRenderer.invoke('docs:saveLastDocument', doc),
   exportPdf: (options: PdfExportOptions) =>
     ipcRenderer.invoke('docs:exportPdf', options),
+  exportKindle: (options: KindleExportOptions) =>
+    ipcRenderer.invoke('docs:exportKindle', options),
   exportAudio: (title: string, audioHashes: string[]) =>
     ipcRenderer.invoke('docs:exportAudio', title, audioHashes),
   dramatize: (

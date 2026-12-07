@@ -18,9 +18,9 @@ interface HeaderProps {
   isRefreshing: boolean;
   onRefresh: () => void;
   onCleanOutline?: () => void;
-  onExportPdf?: () => void;
-  isExportingPdf?: boolean;
-  pdfExportSuccess?: boolean;
+  onExportScreenplay?: () => void;
+  isExportingScreenplay?: boolean;
+  screenplayExportSuccess?: boolean;
   onOpenDriveModal: () => void;
   onOpenCastModal: () => void;
   onOpenSettingsModal: () => void;
@@ -40,9 +40,9 @@ export const Header: React.FC<HeaderProps> = ({
   isRefreshing,
   onRefresh,
   onCleanOutline,
-  onExportPdf,
-  isExportingPdf = false,
-  pdfExportSuccess = false,
+  onExportScreenplay,
+  isExportingScreenplay = false,
+  screenplayExportSuccess = false,
   onOpenDriveModal,
   onOpenCastModal,
   onOpenSettingsModal,
@@ -116,28 +116,28 @@ export const Header: React.FC<HeaderProps> = ({
           </button>
         )}
 
-        {(hasDocument || !!scriptTitle) && onExportPdf && (
+        {(hasDocument || !!scriptTitle) && onExportScreenplay && (
           <button
-            onClick={onExportPdf}
-            disabled={isExportingPdf}
-            className={`flex items-center space-x-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-all ${
-              isExportingPdf
+            onClick={onExportScreenplay}
+            disabled={isExportingScreenplay}
+            className={`flex items-center space-x-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-all focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-400 ${
+              isExportingScreenplay
                 ? 'bg-emerald-600/30 text-emerald-300 border border-emerald-700/50 cursor-not-allowed'
-                : pdfExportSuccess
+                : screenplayExportSuccess
                 ? 'bg-emerald-900/50 text-emerald-300 border border-emerald-700/60'
                 : 'bg-script-card hover:bg-slate-700 text-slate-200 border border-script-border'
             }`}
-            title="Convert screenplay to Fountain format and export as a formatted PDF"
+            title="Export screenplay as PDF or Kindle EPUB"
           >
-            {isExportingPdf ? (
+            {isExportingScreenplay ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-400" />
-            ) : pdfExportSuccess ? (
+            ) : screenplayExportSuccess ? (
               <Check className="w-3.5 h-3.5 text-emerald-400" />
             ) : (
               <FileDown className="w-3.5 h-3.5 text-emerald-400" />
             )}
             <span>
-              {isExportingPdf ? 'Exporting PDF...' : pdfExportSuccess ? 'PDF Saved' : 'Export PDF'}
+              {isExportingScreenplay ? 'Exporting…' : screenplayExportSuccess ? 'Export Saved' : 'Export'}
             </span>
           </button>
         )}

@@ -12,7 +12,8 @@ import {
   renderFountainToPdf,
   sanitizePdfFilename
 } from '../services/fountainExport';
-import type { PdfExportOptions } from '../../renderer/types/screenplay';
+import { createKindleEpub } from '../services/kindleExport';
+import type { KindleExportOptions, PdfExportOptions } from '../../renderer/types/screenplay';
 import { geminiDramatistService } from '../services/geminiDramatist';
 import { geminiTTSService, GEMINI_PREBUILT_VOICES } from '../services/geminiTTS';
 import { listAvailableGeminiModels } from '../services/geminiModels';
@@ -154,6 +155,35 @@ export function registerIpcHandlers() {
       return { success: true, canceled: false, filePath: pdfPath };
     }
   );
+
+  ipcMain.handle('docs:exportKindle', async (_, options: KindleExportOptions) => {
+    const epub = createKindleEpub(options);
+    const saveResult = await dialog.showSaveDialog({
+      title: 'Export Screenplay for Kindle',
+      defaultPath: path.join(app.getPath('downloads'), `${sanitizePdfFilename(options.title)}.epub`),
+      filters: [{ name: 'Kindle EPUB', extensions: ['epub'] }]
+    });
+    if (saveResult.canceled || !saveResult.filePath) {
+      return { success: false, canceled: true };
+    }
+
+    const filePath = /\.epub$/i.test(saveResult.filePath) ? saveResult.filePath : `${saveResult.filePath}.epub`;
+    const directory = await fs.promises.mkdtemp(path.join(path.dirname(filePath), '.tableread-epub-'));
+    const temporaryFile = path.join(directory, 'screenplay.epub');
+    try {
+      await fs.promises.writeFile(temporaryFile, epub);
+      if (filePath === saveResult.filePath) {
+        await fs.promises.rename(temporaryFile, filePath);
+      } else {
+        // The save dialog only confirmed the literal path it returned.
+        await fs.promises.link(temporaryFile, filePath);
+      }
+    } finally {
+      await fs.promises.rm(directory, { recursive: true, force: true });
+    }
+    shell.showItemInFolder(filePath);
+    return { success: true, canceled: false, filePath };
+  });
 
   ipcMain.handle('docs:exportAudio', async (event, title: string, audioHashes: unknown) => {
     validateAudioHashes(audioHashes);

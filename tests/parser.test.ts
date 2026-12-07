@@ -10,6 +10,7 @@ import {
   buildPromptText,
   parseFountainTitlePage,
   parseGoogleDocElements,
+  getOpeningAuthorCredit,
   computeCharacterDialogueFrequencies
 } from '../src/renderer/services/parser';
 
@@ -189,6 +190,7 @@ describe('TableRead Parser', () => {
       // Title page in Fountain format
       { type: 'NORMAL_TEXT', text: 'Title: The Mystery of the Abbey' },
       { type: 'NORMAL_TEXT', text: 'Author: Jane Doe' },
+      { type: 'NORMAL_TEXT', text: 'Author: Renée Rivera' },
       // Scene 1 (Heading 1)
       { type: 'HEADING_1', text: 'INT. ANCIENT CLOISTERS - NIGHT' },
       { type: 'HEADING_2', text: 'Heavy rain lashes against the high gothic windows.' },
@@ -205,12 +207,15 @@ describe('TableRead Parser', () => {
       { type: 'HEADING_5', text: 'It has begun.' }
     ];
 
-    const { processed, characters, parsedTitle } = parseGoogleDocElements(gdocElements, 'Fallback Title');
+    const { processed, characters, parsedTitle, parsedAuthor } = parseGoogleDocElements(gdocElements, 'Fallback Title');
     expect(parsedTitle).toBe('The Mystery of the Abbey');
+    expect(parsedAuthor).toBe('Jane Doe & Renée Rivera');
     expect(characters).toContain('Joshua');
     expect(characters).toContain('Elder Vance');
 
     const scenes = partitionIntoScenes(processed);
+    expect(getOpeningAuthorCredit(scenes[0].elements)).toBe('Jane Doe & Renée Rivera');
+    expect(getOpeningAuthorCredit(scenes[1].elements)).toBe('');
     expect(scenes.length).toBe(2);
     expect(scenes[0].slugline).toBe('Interior Ancient Cloisters, night.');
     expect(scenes[1].slugline).toBe('Exterior Abbey Tower, continuous.');
