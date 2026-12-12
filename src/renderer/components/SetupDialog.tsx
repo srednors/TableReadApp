@@ -5,7 +5,6 @@ import type { AppConfig } from '../types/screenplay';
 const button = 'rounded-md px-3 py-2 text-xs font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-400 disabled:opacity-50';
 const primary = `${button} bg-blue-600 text-white hover:bg-blue-500`;
 const secondary = `${button} bg-script-card text-slate-200 hover:bg-slate-700`;
-const link = 'text-blue-300 underline underline-offset-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-400';
 
 interface SetupDialogProps {
   config: AppConfig;
@@ -82,7 +81,7 @@ export function SetupDialog({ config, authStatus, refreshAuth, saveConfig, onClo
           <p className="text-xs text-slate-300">TableRead uses your Gemini project to process scripts and generate audio. Google bills any usage to your project.</p>
           <div className="flex flex-wrap items-center gap-3">
             <button type="button" disabled={!!busy} className={secondary} onClick={() => open('https://aistudio.google.com/api-keys')}>Open Google AI Studio</button>
-            <button type="button" disabled={!!busy} className={link} onClick={() => open('https://aistudio.google.com/projects')}>Open billing setup</button>
+            <button type="button" disabled={!!busy} className={secondary} onClick={() => open('https://aistudio.google.com/projects')}>Open billing setup</button>
           </div>
           <p className="text-xs text-slate-300">Sign in, create or copy an API key, and paste it below. For use in the UK, EEA, or Switzerland, choose Set up billing on the project that owns your key.</p>
           <div>

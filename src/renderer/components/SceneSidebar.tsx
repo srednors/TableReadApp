@@ -286,7 +286,7 @@ export const SceneSidebar: React.FC<SceneSidebarProps> = ({
                 {isExportingAudio
                   ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
                   : <Download className="h-3.5 w-3.5" aria-hidden="true" />}
-                {isExportingAudio ? 'Saving…' : 'Export audio'}
+                <span>{isExportingAudio ? 'Saving…' : 'Export audio'}</span>
               </button>
             )}
           </div>
@@ -554,20 +554,20 @@ export const SceneSidebar: React.FC<SceneSidebarProps> = ({
               role="menuitem"
               onClick={triggerBatchForSelection}
               disabled={batchState?.isRunning || uncachedSelectedCount === 0}
-              className="w-full px-3 py-2 text-left flex items-center justify-between hover:bg-blue-600/30 disabled:opacity-40 disabled:hover:bg-transparent transition-colors focus:outline-none focus-visible:bg-blue-600/30"
+              className="w-full px-3 py-2 text-left flex items-center justify-between gap-2 hover:bg-blue-600/30 disabled:opacity-40 disabled:hover:bg-transparent transition-colors focus:outline-none focus-visible:bg-blue-600/30"
             >
               <span className="flex items-center space-x-2">
-                <Sparkles className="w-3.5 h-3.5 text-blue-400" />
-                <span>
+                <Sparkles className="w-3.5 h-3.5 shrink-0 text-blue-400" />
+                <span className="truncate">
                   {selectedList.length > 1
                     ? `Batch Process (${selectedList.length})`
                     : 'Batch Process Section'}
                 </span>
               </span>
               {uncachedSelectedCount === 0 ? (
-                <span className="text-[10px] text-emerald-400">Cached</span>
+                <span className="shrink-0 text-[10px] text-emerald-400">Cached</span>
               ) : uncachedSelectedCount < selectedList.length ? (
-                <span className="text-[10px] text-slate-400">{uncachedSelectedCount} new</span>
+                <span className="shrink-0 text-[10px] text-slate-400">{uncachedSelectedCount} new</span>
               ) : null}
             </button>
           )}
@@ -577,13 +577,13 @@ export const SceneSidebar: React.FC<SceneSidebarProps> = ({
               type="button"
               role="menuitem"
               onClick={handleSelectAllUncached}
-              className="w-full px-3 py-2 text-left flex items-center justify-between hover:bg-slate-800 transition-colors focus:outline-none focus-visible:bg-slate-800"
+              className="w-full px-3 py-2 text-left flex items-center justify-between gap-2 hover:bg-slate-800 transition-colors focus:outline-none focus-visible:bg-slate-800"
             >
               <span className="flex items-center space-x-2">
-                <CheckSquare className="w-3.5 h-3.5 text-slate-400" />
-                <span>Select All Uncached</span>
+                <CheckSquare className="w-3.5 h-3.5 shrink-0 text-slate-400" />
+                <span className="truncate">Select All Uncached</span>
               </span>
-              <span className="text-[10px] text-slate-400 font-mono">
+              <span className="shrink-0 text-[10px] text-slate-400 font-mono">
                 {uncachedAllIndices.length}
               </span>
             </button>

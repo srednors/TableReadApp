@@ -305,7 +305,7 @@ export const ApiErrorModal: React.FC<ApiErrorModalProps> = ({
               className="px-3 py-1.5 rounded-lg text-xs font-medium text-gray-300 bg-gray-800 hover:bg-gray-750 border border-gray-700 flex items-center gap-1.5 transition"
             >
               <Settings className="w-3.5 h-3.5 text-gray-400" />
-              Open Settings
+              <span>Open Settings</span>
             </button>
           ) : (
             <div />
@@ -325,7 +325,7 @@ export const ApiErrorModal: React.FC<ApiErrorModalProps> = ({
                 className="px-3.5 py-1.5 rounded-lg text-xs font-medium text-white bg-blue-600 hover:bg-blue-500 transition flex items-center gap-1.5 shadow-sm"
               >
                 <LogIn className="w-3.5 h-3.5" />
-                Connect to Google Drive
+                <span>Connect to Google Drive</span>
               </button>
             ) : (
               onRetry && (
@@ -337,7 +337,7 @@ export const ApiErrorModal: React.FC<ApiErrorModalProps> = ({
                   className="px-3.5 py-1.5 rounded-lg text-xs font-medium text-gray-200 bg-amber-600 hover:bg-amber-500 transition flex items-center gap-1.5"
                 >
                   <RefreshCw className="w-3 h-3" />
-                  Retry
+                  <span>Retry</span>
                 </button>
               )
             )}

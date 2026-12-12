@@ -372,7 +372,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           <button
             type="button"
             onClick={onOpenSetup}
-            className="rounded-md bg-script-card px-3 py-2 text-sm text-slate-200 hover:bg-slate-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-400"
+            className="rounded-md bg-script-card px-3 py-2 text-xs font-medium text-slate-200 hover:bg-slate-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-400"
           >
             Open setup guide
           </button>

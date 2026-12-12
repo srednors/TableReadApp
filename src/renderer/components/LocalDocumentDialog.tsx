@@ -79,7 +79,7 @@ export function LocalDocumentDialog({ isScreenplay, onScreenplayChange, onLoad, 
         <button type="submit" disabled={loading || !input}
           className="flex items-center gap-1.5 rounded-md bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-500 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-400 disabled:opacity-50">
           {loading && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-          {loading ? 'Reading document…' : 'Open document'}
+          <span>{loading ? 'Reading document…' : 'Open document'}</span>
         </button>
       </form>
     </dialog>

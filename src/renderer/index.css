@@ -8,6 +8,19 @@
     user-select: none;
     -webkit-font-smoothing: antialiased;
   }
+
+  button {
+    @apply min-w-0 max-w-full truncate;
+  }
+
+  /* Icon buttons with labels need ellipsis on the text's flex item. */
+  button:is(.flex, .inline-flex) > span {
+    @apply min-w-0 truncate;
+  }
+
+  button:is(.flex, .inline-flex) > svg {
+    @apply shrink-0;
+  }
 }
 
 .titlebar-drag {

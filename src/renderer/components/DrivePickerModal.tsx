@@ -260,7 +260,7 @@ export const DrivePickerModal: React.FC<DrivePickerModalProps> = ({
                   disabled={isLoadingFiles}
                   className="absolute right-1.5 top-1/2 -translate-y-1/2 px-2.5 py-1 text-[11px] leading-normal bg-script-card hover:bg-slate-700 text-slate-300 border border-script-border rounded transition-colors flex items-center justify-center"
                 >
-                  {isLoadingFiles ? 'Searching...' : 'Search'}
+                  <span>{isLoadingFiles ? 'Searching...' : 'Search'}</span>
                 </button>
               </form>
 

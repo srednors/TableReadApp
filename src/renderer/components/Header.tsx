@@ -1,4 +1,4 @@
-import React from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   FolderOpen,
   RotateCw,
@@ -38,7 +38,35 @@ interface HeaderProps {
   totalCostTooltip?: string;
 }
 
-export const Header: React.FC<HeaderProps> = ({
+function HeaderRibbon({ children }: { children: ReactNode }) {
+  const contentRef = useRef<HTMLDivElement>(null);
+  const [height, setHeight] = useState<number>();
+
+  useEffect(() => {
+    const content = contentRef.current;
+    if (!content) return;
+
+    // Measure the wrapped rows independently of the header's animated height.
+    const measure = () => setHeight(content.offsetHeight);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(content);
+    return () => observer.disconnect();
+  }, []);
+
+  return (
+    <header
+      className="box-content shrink-0 overflow-hidden supports-[overflow:clip]:overflow-clip border-b border-script-border bg-script-panel select-none titlebar-drag motion-safe:transition-[height] motion-safe:duration-100 motion-safe:ease-out"
+      style={{ height }}
+    >
+      <div ref={contentRef} className="flex items-start justify-between gap-2 pl-24 pr-4">
+        {children}
+      </div>
+    </header>
+  );
+}
+
+export function Header({
   scriptTitle,
   isRefreshing,
   onRefresh,
@@ -60,11 +88,11 @@ export const Header: React.FC<HeaderProps> = ({
   showCostEstimates,
   totalCostFormatted,
   totalCostTooltip
-}) => {
+}: HeaderProps) {
   return (
-    <header className="h-14 border-b border-script-border bg-script-panel pl-24 pr-4 flex items-center justify-between shrink-0 select-none titlebar-drag">
+    <HeaderRibbon>
       {/* Left: App Brand & Document Title */}
-      <div className="flex min-w-0 items-center space-x-3 pr-2 titlebar-no-drag">
+      <div className="flex h-14 min-w-0 items-center gap-3 titlebar-no-drag">
         <div className="flex shrink-0 items-center space-x-2">
           <span className="text-xl">🎧</span>
           <span className="font-bold text-lg tracking-tight text-white">TableRead</span>
@@ -73,16 +101,16 @@ export const Header: React.FC<HeaderProps> = ({
           </span>
         </div>
 
-        <div className="h-4 w-px bg-script-border" />
+        <div className="h-4 w-px shrink-0 bg-script-border" />
 
         <div className="flex min-w-0 items-center space-x-2">
           <FileText className="w-4 h-4 shrink-0 text-script-muted" />
-          <span className="font-semibold text-sm text-slate-200 truncate max-w-[280px]">
+          <span className="font-semibold text-sm text-slate-200 truncate max-w-[280px]" title={scriptTitle || undefined}>
             {scriptTitle || 'No Script Loaded'}
           </span>
           {showCostEstimates && totalCostFormatted && (
             <span
-              className="text-[11px] px-2 py-0.5 rounded bg-amber-950/40 text-amber-300 border border-amber-700/50 font-mono font-medium ml-2 cursor-help"
+              className="max-w-[60%] shrink-0 truncate text-[11px] px-2 py-0.5 rounded bg-amber-950/40 text-amber-300 border border-amber-700/50 font-mono font-medium ml-2 cursor-help"
               title={totalCostTooltip}
             >
               Est. Total: {totalCostFormatted}
@@ -92,7 +120,7 @@ export const Header: React.FC<HeaderProps> = ({
       </div>
 
       {/* Right: Actions & Tools */}
-      <div className="flex items-center space-x-2 titlebar-no-drag">
+      <div className="flex min-h-14 max-w-[calc(100%-min(20rem,38%))] shrink-0 flex-wrap content-center items-center justify-end gap-2 py-2.5 titlebar-no-drag xl:max-w-[calc(100%-26rem)]">
         {hasGoogleDoc && (
           <button
             onClick={onRefresh}
@@ -106,7 +134,7 @@ export const Header: React.FC<HeaderProps> = ({
             title="Re-read script from Google Docs and update modified scenes"
           >
             <RotateCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin text-blue-400' : ''}`} />
-            <span className="hidden min-[1150px]:inline">{isRefreshing ? 'Checking...' : 'Refresh Doc'}</span>
+            <span>{isRefreshing ? 'Checking...' : 'Refresh Doc'}</span>
           </button>
         )}
 
@@ -119,7 +147,7 @@ export const Header: React.FC<HeaderProps> = ({
             title="Keep Heading 1 entries in the Google Docs outline"
           >
             <ListFilter className="h-3.5 w-3.5" />
-            <span className="hidden min-[1150px]:inline">Clean Outline</span>
+            <span>Clean Outline</span>
           </button>
         )}
 
@@ -144,7 +172,7 @@ export const Header: React.FC<HeaderProps> = ({
             ) : (
               <FileDown className="w-3.5 h-3.5 text-emerald-400" />
             )}
-            <span className="hidden min-[1150px]:inline">
+            <span>
               {isExportingScreenplay ? 'Exporting…' : screenplayExportSuccess ? 'Export Saved' : 'Export'}
             </span>
           </button>
@@ -166,7 +194,7 @@ export const Header: React.FC<HeaderProps> = ({
             title="Open a local file or paste text"
           >
             <FileUp className="h-3.5 w-3.5" />
-            Open File or Text
+            <span>Open File or Text</span>
           </button>
         )}
 
@@ -177,8 +205,6 @@ export const Header: React.FC<HeaderProps> = ({
         >
           Sample
         </button>
-
-        <div className="h-4 w-px bg-script-border" />
 
         <button
           onClick={onOpenCastModal}
@@ -197,7 +223,7 @@ export const Header: React.FC<HeaderProps> = ({
         </button>
 
         {/* Auth status indicator */}
-        <div className="pl-1">
+        <div className="max-w-full whitespace-nowrap">
           {isAuthenticated ? (
             <span
               className="flex items-center text-[11px] text-emerald-400 bg-emerald-950/40 border border-emerald-800/40 px-2 py-0.5 rounded-full"
@@ -236,6 +262,6 @@ export const Header: React.FC<HeaderProps> = ({
           )}
         </div>
       </div>
-    </header>
+    </HeaderRibbon>
   );
-};
+}
