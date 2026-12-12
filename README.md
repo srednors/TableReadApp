@@ -8,7 +8,7 @@ A lightweight desktop application for reading and listening to screenplays from 
 
 - **Google Drive & Docs Direct Integration**:
   - Open Google Docs directly via Google Drive file search or URL paste.
-  - Automatic detection of Google OAuth credentials from `~/.screenplayReader/credentials`.
+  - Import Google sign-in credentials in Settings or the setup guide. TableRead stores them in `~/.tableread/credentials`.
   - **Live Refresh with Differential Caching**: Make edits in your Google Doc, hit **Refresh**, and only modified scenes are invalidated—unaltered scenes keep their cached audio.
   - **Clean** keeps Heading 1 entries in the original Google Docs outline.
 - **Smart Scene Chunking**:

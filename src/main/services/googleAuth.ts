@@ -24,10 +24,6 @@ const SCOPES = [
   'https://www.googleapis.com/auth/drive.readonly'
 ];
 
-function getScreenplayReaderCredsDir(): string {
-  return joinPath(platform.homeDir(), '.screenplayReader', 'credentials');
-}
-
 export function getTableReadCredsDir(): string {
   return joinPath(platform.homeDir(), '.tableread', 'credentials');
 }
@@ -38,19 +34,7 @@ export class GoogleAuthService {
 
   public async init(): Promise<void> {
     if (this.initialized) return;
-    const credsDir = getTableReadCredsDir();
-    await platform.mkdir(credsDir);
-
-    // Auto-migrate credentials.json from ScreenplayReader if TableRead doesn't have one yet
-    const localCreds = joinPath(credsDir, 'credentials.json');
-    const sprCreds = joinPath(getScreenplayReaderCredsDir(), 'credentials.json');
-    if (!(await platform.exists(localCreds)) && (await platform.exists(sprCreds))) {
-      try {
-        await platform.copyFile(sprCreds, localCreds);
-      } catch (err) {
-        console.warn('Could not auto-import credentials.json from ScreenplayReader:', err);
-      }
-    }
+    await platform.mkdir(getTableReadCredsDir());
     this.initialized = true;
   }
 
@@ -60,16 +44,7 @@ export class GoogleAuthService {
     const localCreds = joinPath(credsDir, 'credentials.json');
     const localToken = joinPath(credsDir, 'token.json');
 
-    let credsPath: string | null = null;
-    if (await platform.exists(localCreds)) {
-      credsPath = localCreds;
-    } else {
-      const sprCreds = joinPath(getScreenplayReaderCredsDir(), 'credentials.json');
-      if (await platform.exists(sprCreds)) {
-        credsPath = sprCreds;
-      }
-    }
-
+    const credsPath = (await platform.exists(localCreds)) ? localCreds : null;
     const tokenPath = (await platform.exists(localToken)) ? localToken : null;
     return { credsPath, tokenPath };
   }
@@ -92,9 +67,7 @@ export class GoogleAuthService {
     const hasCredentialsConfig = Boolean(credsPath || bundledClient);
     const isAuthenticated = hasCredentialsConfig && !!tokenPath;
     const source = credsPath
-      ? credsPath.includes('.tableread')
-        ? 'TableRead App credentials (~/.tableread/credentials/credentials.json)'
-        : 'Imported from ScreenplayReader (~/.screenplayReader/credentials/credentials.json)'
+      ? 'TableRead App credentials (~/.tableread/credentials/credentials.json)'
       : bundledClient ? 'TableRead Google sign-in' : 'No Google sign-in configuration found';
 
     return { isAuthenticated, hasCredentialsConfig, source, credsPath };
@@ -253,22 +226,12 @@ export class GoogleAuthService {
 
   public async startAuthFlow(): Promise<{ success: boolean; error?: string }> {
     await this.init();
-    let { credsPath } = await this.findCredentialsPath();
+    const { credsPath } = await this.findCredentialsPath();
     if (!credsPath && !bundledClient) {
       return {
         success: false,
         error: 'Cannot start OAuth flow: credentials.json is missing. Please select your credentials file in Settings.'
       };
-    }
-
-    const localCredsPath = joinPath(getTableReadCredsDir(), 'credentials.json');
-    if (credsPath && !(await platform.exists(localCredsPath)) && (await platform.exists(credsPath))) {
-      try {
-        await platform.copyFile(credsPath, localCredsPath);
-        credsPath = localCredsPath;
-      } catch (err) {
-        console.warn('Could not copy credentials.json to local dir:', err);
-      }
     }
 
     const installed = await this.readOAuthClient(credsPath);
