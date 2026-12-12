@@ -1,6 +1,5 @@
-import fs from 'node:fs';
-import path from 'node:path';
-import { CONFIG_DIR } from './configStore';
+import { joinPath, platform } from '../../tauri/platform';
+import { getConfigDir } from './configStore';
 import {
   LIVE_PRICING_URL,
   extractGeminiPrices,
@@ -9,13 +8,17 @@ import {
   type LivePricingResult
 } from '../../shared/livePricing';
 
-const PRICING_FILE = path.join(CONFIG_DIR, 'pricing.json');
 const FETCH_TIMEOUT_MS = 20000;
 
-function readCached(): LivePricing | null {
+function getPricingFile(): string {
+  return joinPath(getConfigDir(), 'pricing.json');
+}
+
+async function readCached(): Promise<LivePricing | null> {
   try {
-    if (!fs.existsSync(PRICING_FILE)) return null;
-    const parsed = JSON.parse(fs.readFileSync(PRICING_FILE, 'utf-8'));
+    const raw = await platform.readText(getPricingFile());
+    if (raw === null) return null;
+    const parsed = JSON.parse(raw);
     if (parsed?.source === 'litellm' && typeof parsed.fetchedAt === 'string' && parsed.models) {
       return parsed as LivePricing;
     }
@@ -26,7 +29,7 @@ function readCached(): LivePricing | null {
 }
 
 async function download(): Promise<LivePricing> {
-  const res = await fetch(LIVE_PRICING_URL, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+  const res = await platform.httpFetch(LIVE_PRICING_URL, { timeoutMs: FETCH_TIMEOUT_MS });
   if (!res.ok) throw new Error(`Price list download failed (HTTP ${res.status})`);
   const models = extractGeminiPrices(await res.json());
   if (Object.keys(models).length === 0) {
@@ -41,17 +44,17 @@ let inFlight: Promise<LivePricingResult> | null = null;
  * Returns Gemini prices, downloading them at most once a day.
  * On failure the last saved copy is returned with the error, so estimates keep working offline.
  */
-export function getLivePricing(forceRefresh = false): Promise<LivePricingResult> {
-  const cached = readCached();
+export async function getLivePricing(forceRefresh = false): Promise<LivePricingResult> {
+  const cached = await readCached();
   if (!forceRefresh && isLivePricingFresh(cached)) {
-    return Promise.resolve({ pricing: cached });
+    return { pricing: cached };
   }
   if (inFlight) return inFlight;
 
   inFlight = download()
-    .then((pricing) => {
+    .then(async (pricing) => {
       try {
-        fs.writeFileSync(PRICING_FILE, JSON.stringify(pricing, null, 2), 'utf-8');
+        await platform.writeText(getPricingFile(), JSON.stringify(pricing, null, 2));
       } catch (e) {
         console.warn('[Live Pricing] Could not save price cache:', e);
       }

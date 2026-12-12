@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import { strToU8, zipSync } from 'fflate';
 import type { KindleExportOptions, ScreenplayElementType } from '../../renderer/types/screenplay';
 
@@ -83,7 +82,7 @@ export function createKindleEpub({ title, author, elements, omitWriterDetails }:
   const packageDocument = `<?xml version="1.0" encoding="UTF-8"?>
 <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="book-id">
   <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
-    <dc:identifier id="book-id">urn:uuid:${randomUUID()}</dc:identifier>
+    <dc:identifier id="book-id">urn:uuid:${globalThis.crypto.randomUUID()}</dc:identifier>
     <dc:title>${safeTitle}</dc:title><dc:language>en</dc:language>
     ${creatorMetadata}
     <meta property="dcterms:modified">${new Date().toISOString().slice(0, 19)}Z</meta>

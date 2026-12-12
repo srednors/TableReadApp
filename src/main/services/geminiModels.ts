@@ -1,3 +1,4 @@
+import { platform } from '../../tauri/platform';
 import { configStore } from './configStore';
 
 export interface GeminiModelOption {
@@ -118,9 +119,9 @@ export async function listAvailableGeminiModels(
         url.searchParams.set('pageToken', pageToken);
       }
 
-      const res = await fetch(url.toString(), {
+      const res = await platform.httpFetch(url.toString(), {
         method: 'GET',
-        signal: AbortSignal.timeout(10000)
+        timeoutMs: 10000
       });
 
       if (!res.ok) {

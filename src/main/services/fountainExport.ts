@@ -1,9 +1,9 @@
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
-import { execFile } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
-import type { docs_v1 } from '@googleapis/docs';
+import { platform } from '../../tauri/platform';
+import type {
+  GoogleDocsDocument,
+  GoogleDocsListProperties,
+  GoogleDocsTextRun
+} from './googleDocs';
 import { smartenQuotes, type OpenQuotes } from './smartQuotes';
 
 export const DEFAULT_AFTERWRITING_CONFIG = {
@@ -71,7 +71,7 @@ function normalizeScreenplayText(
   return smartenQuotes(text, openQuotes);
 }
 
-function normalizeTextRuns(runs: docs_v1.Schema$TextRun[], openQuotes: OpenQuotes) {
+function normalizeTextRuns(runs: GoogleDocsTextRun[], openQuotes: OpenQuotes) {
   const chunks = runs.map(run => run.content || '');
   // RegExp offsets and Google Docs character offsets both use UTF-16 code units.
   const owners = chunks.flatMap((chunk, index) => Array<number>(chunk.length).fill(index));
@@ -99,7 +99,7 @@ function rgbToHex(r: number, g: number, b: number): string {
   );
 }
 
-function getRgbFromTextRun(textRun: docs_v1.Schema$TextRun): [number, number, number] {
+function getRgbFromTextRun(textRun: GoogleDocsTextRun): [number, number, number] {
   const rgb = textRun.textStyle?.foregroundColor?.color?.rgbColor;
   if (!rgb) return [0, 0, 0];
   return [
@@ -109,7 +109,7 @@ function getRgbFromTextRun(textRun: docs_v1.Schema$TextRun): [number, number, nu
   ];
 }
 
-function formatTextRunToMarkdown(textRun: docs_v1.Schema$TextRun): string {
+function formatTextRunToMarkdown(textRun: GoogleDocsTextRun): string {
   const rawContent = textRun.content || '';
   const content = rawContent.trim();
   // A styled line break has no printable text. Its markers can combine into a different Fountain style.
@@ -195,7 +195,7 @@ function toRoman(num: number, isUpper = true): string {
 }
 
 function getGlyph(
-  listProperties: docs_v1.Schema$ListProperties | undefined,
+  listProperties: GoogleDocsListProperties | undefined,
   nestingLevel: number,
   count: number
 ): string {
@@ -228,7 +228,7 @@ function getGlyph(
   return props.glyphSymbol || '*';
 }
 
-export function extractFountainParagraphs(doc: docs_v1.Schema$Document): SimpleFountainParagraph[] {
+export function extractFountainParagraphs(doc: GoogleDocsDocument): SimpleFountainParagraph[] {
   const paras: SimpleFountainParagraph[] = [];
   let bulletCounts = [0, 0, 0, 0, 0, 0, 0, 0, 0];
   const lists = doc.lists || {};
@@ -343,7 +343,7 @@ function prepareTitlePageEmailContacts(fountain: string) {
   }
 
   if (!contacts.some(line => EMAIL_ADDRESS.test(line))) return { fountain, emails };
-  const exportId = randomUUID().replace(/-/g, '');
+  const exportId = globalThis.crypto.randomUUID().replace(/-/g, '');
   const contactLines = contacts.map((line, index) => {
     if (!line) return '  ';
     if (!EMAIL_ADDRESS.test(line)) return `    ${line}`;
@@ -462,7 +462,7 @@ function findBodyAfterTitlePage(paragraphs: SimpleFountainParagraph[], firstHead
  * Converts a Google Docs API Document resource into Fountain screenplay markup,
  * matching ScreenplayReader's gdoc2fountain / GoogleScreenplayDoc conversion.
  */
-export function googleDocToFountain(doc: docs_v1.Schema$Document, omitWriterDetails = false): string {
+export function googleDocToFountain(doc: GoogleDocsDocument, omitWriterDetails = false): string {
   const paragraphs = extractFountainParagraphs(doc);
   let sceneCount = 1;
   const firstHeading1Index = paragraphs.findIndex((p) => p.namedStyleType === 'HEADING_1');
@@ -631,42 +631,21 @@ export function elementsToFountain(
   return fountainDoc;
 }
 
-const AFTERWRITING_CANDIDATES = [
-  '/usr/local/lib/node_modules/afterwriting/awc.js',
-  '/opt/homebrew/lib/node_modules/afterwriting/awc.js',
-  '/usr/local/bin/afterwriting',
-  '/opt/homebrew/bin/afterwriting',
-  path.join(os.homedir(), '.local', 'lib', 'node_modules', 'afterwriting', 'awc.js')
-];
-
-export function resolveAfterwritingBinary(): { execPath: string; argsPrefix: string[]; env: NodeJS.ProcessEnv } {
-  for (const candidate of AFTERWRITING_CANDIDATES) {
-    if (fs.existsSync(candidate)) {
-      let resolved = candidate;
-      try {
-        resolved = fs.realpathSync(candidate);
-      } catch {
-        // Keep original path if realpath fails
-      }
-      if (resolved.endsWith('.js')) {
-        const env: NodeJS.ProcessEnv = { ...process.env };
-        return {
-          execPath: process.execPath,
-          argsPrefix: [resolved],
-          env
-        };
-      }
-      return {
-        execPath: resolved,
-        argsPrefix: [],
-        env: { ...process.env }
-      };
-    }
+function bytesToLatin1(bytes: Uint8Array): string {
+  const chunkSize = 0x2000;
+  let out = '';
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    out += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
   }
+  return out;
+}
 
-  throw new Error(
-    'Could not find afterwriting CLI. Install it for your user account with `npm install --global --prefix ~/.local afterwriting`.'
-  );
+function latin1ToBytes(str: string): Uint8Array {
+  const bytes = new Uint8Array(str.length);
+  for (let i = 0; i < str.length; i++) {
+    bytes[i] = str.charCodeAt(i) & 0xff;
+  }
+  return bytes;
 }
 
 /**
@@ -674,30 +653,30 @@ export function resolveAfterwritingBinary(): { execPath: string; argsPrefix: str
  * document catalog so PDF viewers (Preview, Acrobat, Chrome, etc.) label the title
  * page as "Title" and start decimal page numbering at 1 on the first script page.
  */
-export function applyTitlePageLabelsToPdf(pdfBuffer: Buffer): Buffer {
-  const raw = pdfBuffer.toString('latin1');
+export function applyTitlePageLabelsToPdf(pdfBytes: Uint8Array): Uint8Array {
+  const raw = bytesToLatin1(pdfBytes);
 
   const pageMatches = raw.match(/\/Type\s*\/Page\b/g);
   if (!pageMatches || pageMatches.length < 2) {
-    return pdfBuffer;
+    return pdfBytes;
   }
 
   const startXrefMatch = raw.match(/startxref\s+(\d+)\s+%%EOF\s*$/);
   if (!startXrefMatch) {
-    return pdfBuffer;
+    return pdfBytes;
   }
   const prevStartXref = parseInt(startXrefMatch[1], 10);
 
   const trailerIdx = raw.lastIndexOf('trailer');
   if (trailerIdx === -1) {
-    return pdfBuffer;
+    return pdfBytes;
   }
   const trailerSlice = raw.slice(trailerIdx, startXrefMatch.index);
 
   const rootMatch = trailerSlice.match(/\/Root\s+(\d+)\s+(\d+)\s+R/);
   const sizeMatch = trailerSlice.match(/\/Size\s+(\d+)/);
   if (!rootMatch || !sizeMatch) {
-    return pdfBuffer;
+    return pdfBytes;
   }
 
   const rootNum = parseInt(rootMatch[1], 10);
@@ -709,21 +688,21 @@ export function applyTitlePageLabelsToPdf(pdfBuffer: Buffer): Buffer {
   const rootObjRe = new RegExp(`(?:^|[\\r\\n])${rootNum}\\s+${rootGen}\\s+obj\\s*<<([\\s\\S]*?)>>\\s*endobj`);
   const rootObjMatch = raw.match(rootObjRe);
   if (!rootObjMatch) {
-    return pdfBuffer;
+    return pdfBytes;
   }
 
   const existingCatalogBody = rootObjMatch[1];
   if (/\/PageLabels\b/.test(existingCatalogBody)) {
-    return pdfBuffer;
+    return pdfBytes;
   }
 
   const pageLabelsEntry = '/PageLabels << /Nums [ 0 << /P (Title) >> 1 << /S /D /St 1 >> ] >>';
   const updatedCatalogBody = `${existingCatalogBody.trimEnd()}\n${pageLabelsEntry}\n`;
 
   const prefix = raw.endsWith('\n') ? '' : '\n';
-  const catalogOffset = pdfBuffer.length + Buffer.byteLength(prefix, 'latin1');
+  const catalogOffset = pdfBytes.length + prefix.length;
   const catalogObjStr = `${rootNum} ${rootGen} obj\n<<${updatedCatalogBody}>>\nendobj\n`;
-  const xrefOffset = catalogOffset + Buffer.byteLength(catalogObjStr, 'latin1');
+  const xrefOffset = catalogOffset + catalogObjStr.length;
 
   const paddedOffset = String(catalogOffset).padStart(10, '0');
   const paddedGen = String(rootGen).padStart(5, '0');
@@ -749,7 +728,11 @@ export function applyTitlePageLabelsToPdf(pdfBuffer: Buffer): Buffer {
     `${xrefOffset}\n` +
     `%%EOF\n`;
 
-  return Buffer.concat([pdfBuffer, Buffer.from(updateStr, 'latin1')]);
+  const suffix = latin1ToBytes(updateStr);
+  const combined = new Uint8Array(pdfBytes.length + suffix.length);
+  combined.set(pdfBytes, 0);
+  combined.set(suffix, pdfBytes.length);
+  return combined;
 }
 
 export async function renderFountainToPdf(
@@ -757,77 +740,33 @@ export async function renderFountainToPdf(
   outputPdfPath: string,
   config: Record<string, unknown> = DEFAULT_AFTERWRITING_CONFIG
 ): Promise<{ pdfPath: string; stdout: string }> {
-  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tableread-fountain-'));
-  const sourcePath = path.join(tempDir, 'screenplay.txt');
-  const configPath = path.join(tempDir, 'afterwriting_config.json');
-  const renderedPath = path.join(tempDir, 'screenplay.pdf');
+  const { fountain, emails } = config.print_title_page === false
+    ? { fountain: fountainText, emails: {} }
+    : prepareTitlePageEmailContacts(fountainText);
 
-  try {
-    const { fountain, emails } = config.print_title_page === false
-      ? { fountain: fountainText, emails: {} }
-      : prepareTitlePageEmailContacts(fountainText);
-    fs.writeFileSync(sourcePath, fountain, 'utf-8');
-    fs.writeFileSync(configPath, JSON.stringify(config, null, 2), 'utf-8');
-
-    const { execPath, argsPrefix, env } = resolveAfterwritingBinary();
-    const firstEmail = Object.keys(emails)[0];
-    const layoutConfirmation = firstEmail && `TableRead aligned contacts for ${firstEmail}`;
-    if (layoutConfirmation) {
-      const entry = argsPrefix[0];
-      const preloadPath = path.join(tempDir, 'align-title-emails.cjs');
-      fs.writeFileSync(preloadPath, `
-const cliEntry = ${JSON.stringify(entry ?? null)} ?? require('node:fs').realpathSync(process.argv[1]);
+  const firstEmail = Object.keys(emails)[0];
+  const layoutConfirmation = firstEmail ? `TableRead aligned contacts for ${firstEmail}` : undefined;
+  const preloadJsTemplate = layoutConfirmation
+    ? `
+const cliEntry = __CLI_ENTRY__ ?? require('node:fs').realpathSync(process.argv[1]);
 const loadAfterwritingDependency = require('node:module').createRequire(cliEntry);
 (${alignTitlePageEmails.toString()})(loadAfterwritingDependency('pdfkit'), ${JSON.stringify(emails)}, () => {
   process.stdout.write(${JSON.stringify(layoutConfirmation + '\n')});
 });
-`, 'utf-8');
-      if (entry) {
-        argsPrefix.unshift('--require', preloadPath);
-      } else {
-        env.NODE_OPTIONS = [env.NODE_OPTIONS, `--require=${JSON.stringify(preloadPath)}`].filter(Boolean).join(' ');
-      }
-    }
-    const args = [
-      ...argsPrefix,
-      '--overwrite',
-      '--source',
-      sourcePath,
-      '--pdf',
-      renderedPath,
-      '--config',
-      configPath
-    ];
+`
+    : undefined;
 
-    const stdout = await new Promise<string>((resolve, reject) => {
-      execFile(execPath, args, { env, timeout: 30000 }, (err, out, stderr) => {
-        if (err) {
-          const details = (stderr || out || err.message || '').trim();
-          reject(new Error(`afterwriting PDF generation failed: ${details}`));
-          return;
-        }
-        resolve(out || '');
-      });
-    });
+  const { pdfBytes, stdout } = await platform.renderFountainPdf({
+    fountainText: fountain,
+    configJson: JSON.stringify(config, null, 2),
+    preloadJsTemplate,
+    layoutConfirmation
+  });
 
-    if (!fs.existsSync(renderedPath) || fs.statSync(renderedPath).size === 0) {
-      throw new Error('afterwriting completed without producing a non-empty PDF file.');
-    }
-    if (layoutConfirmation && !stdout.includes(layoutConfirmation)) {
-      throw new Error('afterwriting did not render every title-page email contact.');
-    }
+  const finalBytes = config.print_title_page === false ? pdfBytes : applyTitlePageLabelsToPdf(pdfBytes);
+  await platform.writeBytes(outputPdfPath, finalBytes);
 
-    const rawPdf = fs.readFileSync(renderedPath);
-    fs.writeFileSync(outputPdfPath, config.print_title_page === false ? rawPdf : applyTitlePageLabelsToPdf(rawPdf));
-
-    return { pdfPath: outputPdfPath, stdout };
-  } finally {
-    try {
-      fs.rmSync(tempDir, { recursive: true, force: true });
-    } catch {
-      // Ignore temp cleanup failures
-    }
-  }
+  return { pdfPath: outputPdfPath, stdout };
 }
 
 export function sanitizePdfFilename(title: string): string {

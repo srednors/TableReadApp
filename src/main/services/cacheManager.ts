@@ -1,12 +1,21 @@
-import fs from 'node:fs';
-import path from 'node:path';
-import os from 'node:os';
-import crypto from 'node:crypto';
+import { joinPath, md5Hex, platform } from '../../tauri/platform';
 
-export const CACHE_DIR = path.join(os.homedir(), '.tableread', 'cache');
-export const AUDIO_CACHE_DIR = path.join(CACHE_DIR, 'audio');
-export const TEXT_CACHE_DIR = path.join(CACHE_DIR, 'dramatist');
-export const CACHE_INDEX_FILE = path.join(CACHE_DIR, 'index.json');
+export function getCacheDir(): string {
+  return joinPath(platform.homeDir(), '.tableread', 'cache');
+}
+
+export function getAudioCacheDir(): string {
+  return joinPath(getCacheDir(), 'audio');
+}
+
+export function getTextCacheDir(): string {
+  return joinPath(getCacheDir(), 'dramatist');
+}
+
+export function getCacheIndexFile(): string {
+  return joinPath(getCacheDir(), 'index.json');
+}
+
 const AUDIO_EXTENSIONS = ['wav', 'mp3', 'ogg'];
 
 export interface CacheEntry {
@@ -19,33 +28,57 @@ export interface CacheEntry {
 }
 
 export class CacheManager {
-  private baseDir: string;
-  private audioDir: string;
-  private textDir: string;
-  private indexFile: string;
+  private readonly customBaseDir?: string;
   private index: Record<string, CacheEntry> = {};
+  private initialized = false;
+  private initPromise: Promise<void> | null = null;
 
   constructor(customBaseDir?: string) {
-    this.baseDir = customBaseDir || CACHE_DIR;
-    this.audioDir = path.join(this.baseDir, 'audio');
-    this.textDir = path.join(this.baseDir, 'dramatist');
-    this.indexFile = path.join(this.baseDir, 'index.json');
-    this.ensureDirs();
-    this.loadIndex();
+    this.customBaseDir = customBaseDir;
   }
 
-  private ensureDirs() {
-    [this.baseDir, this.audioDir, this.textDir].forEach((dir) => {
-      if (!fs.existsSync(dir)) {
-        fs.mkdirSync(dir, { recursive: true });
-      }
-    });
+  private get baseDir(): string {
+    return this.customBaseDir || getCacheDir();
   }
 
-  private loadIndex() {
+  private get audioDir(): string {
+    return joinPath(this.baseDir, 'audio');
+  }
+
+  private get textDir(): string {
+    return joinPath(this.baseDir, 'dramatist');
+  }
+
+  private get indexFile(): string {
+    return joinPath(this.baseDir, 'index.json');
+  }
+
+  public async init(): Promise<void> {
+    if (this.initialized) return;
+    if (!this.initPromise) {
+      this.initPromise = (async () => {
+        await this.ensureDirs();
+        await this.loadIndex();
+        this.initialized = true;
+      })().finally(() => {
+        this.initPromise = null;
+      });
+    }
+    await this.initPromise;
+  }
+
+  private async ensureDirs() {
+    await Promise.all([
+      platform.mkdir(this.baseDir),
+      platform.mkdir(this.audioDir),
+      platform.mkdir(this.textDir)
+    ]);
+  }
+
+  private async loadIndex() {
     try {
-      if (fs.existsSync(this.indexFile)) {
-        const raw = fs.readFileSync(this.indexFile, 'utf-8');
+      const raw = await platform.readText(this.indexFile);
+      if (raw !== null) {
         this.index = JSON.parse(raw);
       }
     } catch (e) {
@@ -54,35 +87,42 @@ export class CacheManager {
     }
   }
 
-  private saveIndex() {
+  private async saveIndex() {
     try {
-      fs.writeFileSync(this.indexFile, JSON.stringify(this.index, null, 2), 'utf-8');
+      await platform.writeText(this.indexFile, JSON.stringify(this.index, null, 2));
     } catch (e) {
       console.error('Failed to save cache index:', e);
     }
   }
 
   public computeHash(input: string): string {
-    return crypto.createHash('md5').update(input).digest('hex');
+    return md5Hex(input);
   }
 
-  public hasAudio(audioHash: string): boolean {
-    return this.getAudioPath(audioHash) !== null;
+  public async hasAudio(audioHash: string): Promise<boolean> {
+    return (await this.getAudioPath(audioHash)) !== null;
   }
 
-  public getAudioPath(audioHash: string): string | null {
+  public async getAudioPath(audioHash: string): Promise<string | null> {
+    await this.init();
     for (const extension of AUDIO_EXTENSIONS) {
-      const filePath = path.join(this.audioDir, `${audioHash}.${extension}`);
-      const stat = fs.statSync(filePath, { throwIfNoEntry: false });
-      if (stat?.isFile() && stat.size > 0) return filePath;
+      const filePath = joinPath(this.audioDir, `${audioHash}.${extension}`);
+      const size = await platform.statSize(filePath);
+      if (size !== null && size > 0) return filePath;
     }
     return null;
   }
 
-  public saveAudio(audioHash: string, buffer: Buffer, ext: string = 'wav', metadata?: Partial<CacheEntry>): string {
+  public async saveAudio(
+    audioHash: string,
+    buffer: Uint8Array,
+    ext: string = 'wav',
+    metadata?: Partial<CacheEntry>
+  ): Promise<string> {
+    await this.init();
     const filename = `${audioHash}.${ext}`;
-    const filePath = path.join(this.audioDir, filename);
-    fs.writeFileSync(filePath, buffer);
+    const filePath = joinPath(this.audioDir, filename);
+    await platform.writeBytes(filePath, buffer);
 
     this.index[audioHash] = {
       audioHash,
@@ -92,86 +132,83 @@ export class CacheManager {
       audioFile: filename,
       createdAt: Date.now()
     };
-    this.saveIndex();
+    await this.saveIndex();
 
     return filePath;
   }
 
-  public getDramatistText(dramatistHash: string): string | null {
-    const filePath = path.join(this.textDir, `${dramatistHash}.txt`);
-    if (fs.existsSync(filePath)) {
-      return fs.readFileSync(filePath, 'utf-8');
-    }
-    return null;
+  public async getDramatistText(dramatistHash: string): Promise<string | null> {
+    await this.init();
+    const filePath = joinPath(this.textDir, `${dramatistHash}.txt`);
+    return platform.readText(filePath);
   }
 
-  public saveDramatistText(dramatistHash: string, text: string): void {
-    const filePath = path.join(this.textDir, `${dramatistHash}.txt`);
-    fs.writeFileSync(filePath, text, 'utf-8');
+  public async saveDramatistText(dramatistHash: string, text: string): Promise<void> {
+    await this.init();
+    const filePath = joinPath(this.textDir, `${dramatistHash}.txt`);
+    await platform.writeText(filePath, text);
   }
 
-  public invalidateChunk(audioHash?: string, dramatistHash?: string): void {
+  public async invalidateChunk(audioHash?: string, dramatistHash?: string): Promise<void> {
+    await this.init();
     if (audioHash) {
       for (const extension of AUDIO_EXTENSIONS) {
         try {
-          fs.rmSync(path.join(this.audioDir, `${audioHash}.${extension}`), { force: true });
+          await platform.remove(joinPath(this.audioDir, `${audioHash}.${extension}`));
         } catch {}
       }
       delete this.index[audioHash];
-      this.saveIndex();
+      await this.saveIndex();
     }
     if (dramatistHash) {
-      const txtPath = path.join(this.textDir, `${dramatistHash}.txt`);
+      const txtPath = joinPath(this.textDir, `${dramatistHash}.txt`);
       try {
-        if (fs.existsSync(txtPath)) fs.unlinkSync(txtPath);
+        await platform.remove(txtPath);
       } catch {}
     }
   }
 
-  public clearCache(): void {
+  public async clearCache(): Promise<void> {
     try {
-      fs.rmSync(this.baseDir, { recursive: true, force: true });
-      this.ensureDirs();
+      await platform.remove(this.baseDir, true);
+      await this.ensureDirs();
       this.index = {};
-      this.saveIndex();
+      await this.saveIndex();
+      this.initialized = true;
     } catch (e) {
       console.error('Failed to clear cache:', e);
     }
   }
 
-  public getCacheStats(): { count: number; totalSizeBytes: number } {
-    let totalSizeBytes = 0;
-    let count = 0;
+  public async getCacheStats(): Promise<{ count: number; totalSizeBytes: number }> {
+    await this.init();
     try {
-      const files = fs.readdirSync(AUDIO_CACHE_DIR);
-      files.forEach((file) => {
-        const stat = fs.statSync(path.join(AUDIO_CACHE_DIR, file));
-        totalSizeBytes += stat.size;
-        count++;
-      });
-    } catch (e) {
-      // ignore
+      const sizes = await platform.listFileSizes(this.audioDir);
+      let totalSizeBytes = 0;
+      for (const size of sizes) totalSizeBytes += size;
+      return { count: sizes.length, totalSizeBytes };
+    } catch {
+      return { count: 0, totalSizeBytes: 0 };
     }
-    return { count, totalSizeBytes };
   }
 
-  public getLastDocument(): any | null {
-    const docPath = path.join(this.baseDir, 'last_document.json');
+  public async getLastDocument(): Promise<any | null> {
+    await this.init();
+    const docPath = joinPath(this.baseDir, 'last_document.json');
     try {
-      if (fs.existsSync(docPath)) {
-        const raw = fs.readFileSync(docPath, 'utf-8');
-        return JSON.parse(raw);
-      }
+      const raw = await platform.readText(docPath);
+      if (raw !== null) return JSON.parse(raw);
     } catch (e) {
       console.warn('Failed to read last_document.json:', e);
     }
     return null;
   }
 
-  public saveLastDocument(doc: any): boolean {
-    const docPath = path.join(this.baseDir, 'last_document.json');
+  public async saveLastDocument(doc: any): Promise<boolean> {
+    await this.init();
+    const docPath = joinPath(this.baseDir, 'last_document.json');
     try {
-      fs.writeFileSync(docPath, JSON.stringify(doc, null, 2), 'utf-8');
+      await platform.writeText(docPath, JSON.stringify(doc, null, 2));
       return true;
     } catch (e) {
       console.error('Failed to save last_document.json:', e);

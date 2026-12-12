@@ -1,8 +1,4 @@
-import { execFile } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import { homedir } from 'node:os';
-import path from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
+import { delay, joinPath, platform } from '../../tauri/platform';
 import type { OutlineCleanProgress, OutlineCleanResult } from '../../shared/outlineClean';
 import { inspectDocsOutline, type DocsOutlineRequest, type DocsOutlineResponse } from './docsOutlinePage';
 import { restoreDocsOutlinePage, type DocsOutlineRestoreRequest, type DocsOutlineRestoreResponse } from './docsOutlineRestorePage';
@@ -53,13 +49,20 @@ end run
 type InspectOutline = (request: DocsOutlineRequest) => Promise<DocsOutlineResponse>;
 type RestoreOutlineHeading = (request: DocsOutlineRestoreRequest, signal: AbortSignal) => Promise<DocsOutlineRestoreResponse>;
 
-function runChromeDocsScript(docId: string, tabId: string, pageScript: string, initialRead = false): Promise<unknown> {
-  const chromePath = [
+async function runChromeDocsScript(docId: string, tabId: string, pageScript: string, initialRead = false): Promise<unknown> {
+  const chromeCandidates = [
     '/Applications/Google Chrome.app',
-    path.join(homedir(), 'Applications', 'Google Chrome.app')
-  ].find(appPath => existsSync(appPath));
+    joinPath(platform.homeDir(), 'Applications', 'Google Chrome.app')
+  ];
+  let chromePath: string | undefined;
+  for (const candidate of chromeCandidates) {
+    if (await platform.exists(candidate)) {
+      chromePath = candidate;
+      break;
+    }
+  }
   if (!chromePath) {
-    return Promise.resolve({ status: 'unavailable', message: 'Install Google Chrome to use Clean Outline.' });
+    return { status: 'unavailable', message: 'Install Google Chrome to use Clean Outline.' };
   }
   // The initial read may display macOS's one-time Automation prompt.
   const eventTimeoutSeconds = initialRead ? 30 : 6;
@@ -67,34 +70,29 @@ function runChromeDocsScript(docId: string, tabId: string, pageScript: string, i
     .replace('CHROME_APPLICATION', () => JSON.stringify(chromePath))
     .replace('APPLE_EVENT_TIMEOUT', String(eventTimeoutSeconds));
   const docURL = `https://docs.google.com/document/d/${docId}/edit`;
-  return new Promise((resolve, reject) => {
-    execFile('/usr/bin/osascript', ['-e', chromeScript, docURL, `tab=${tabId}`, pageScript], {
-      timeout: eventTimeoutSeconds * 1000 + 1_500,
-      killSignal: 'SIGKILL',
-      maxBuffer: 512 * 1024
-    }, (error, stdout, stderr) => {
-      if (error) {
-        if (/JavaScript through AppleScript|Allow JavaScript from Apple Events/i.test(stderr)) {
-          resolve({ status: 'unavailable', message: 'In Chrome, enable View → Developer → Allow JavaScript from Apple Events, then try again.' });
-        } else if (/-1743|Not authorized to send Apple events/i.test(stderr)) {
-          resolve({ status: 'unavailable', message: 'Allow TableRead to control Google Chrome in macOS System Settings → Privacy & Security → Automation.' });
-        } else {
-          reject(new Error('Chrome did not respond. Check Chrome and any macOS Automation prompt, then try again.'));
-        }
-        return;
-      }
-      const output = stdout.trim();
-      if (output === 'TAB_NOT_FOUND') {
-        resolve({ status: 'unavailable', message: 'Open the loaded screenplay’s first document tab in Google Chrome, then try again.' });
-        return;
-      }
-      try {
-        resolve(JSON.parse(output));
-      } catch {
-        reject(new Error('Chrome returned an unreadable outline response.'));
-      }
-    });
-  });
+  const result = await platform.execCommand(
+    '/usr/bin/osascript',
+    ['-e', chromeScript, docURL, `tab=${tabId}`, pageScript],
+    eventTimeoutSeconds * 1000 + 1_500
+  );
+  if (!result.ok) {
+    if (/JavaScript through AppleScript|Allow JavaScript from Apple Events/i.test(result.stderr)) {
+      return { status: 'unavailable', message: 'In Chrome, enable View → Developer → Allow JavaScript from Apple Events, then try again.' };
+    }
+    if (/-1743|Not authorized to send Apple events/i.test(result.stderr)) {
+      return { status: 'unavailable', message: 'Allow TableRead to control Google Chrome in macOS System Settings → Privacy & Security → Automation.' };
+    }
+    throw new Error('Chrome did not respond. Check Chrome and any macOS Automation prompt, then try again.');
+  }
+  const output = result.stdout.trim();
+  if (output === 'TAB_NOT_FOUND') {
+    return { status: 'unavailable', message: 'Open the loaded screenplay’s first document tab in Google Chrome, then try again.' };
+  }
+  try {
+    return JSON.parse(output);
+  } catch {
+    throw new Error('Chrome returned an unreadable outline response.');
+  }
 }
 
 export const inspectChromeOutline: InspectOutline = async (request) => {
@@ -134,8 +132,19 @@ export async function cleanDocsOutline(
   if (!source.sceneHeadings.length) {
     return { status: 'incomplete', message: 'The screenplay tab has no non-empty Heading 1 paragraphs to verify. Cleanup stopped.' };
   }
-  const watchdog = AbortSignal.timeout(5 * 60_000);
-  const repairSignal = AbortSignal.any([stop, watchdog]);
+  const repairController = new AbortController();
+  const forwardStop = () => repairController.abort();
+  if (stop.aborted) {
+    repairController.abort();
+  } else {
+    stop.addEventListener('abort', forwardStop, { once: true });
+  }
+  let timedOut = false;
+  const watchdogTimer = setTimeout(() => {
+    timedOut = true;
+    repairController.abort();
+  }, 5 * 60_000);
+  const repairSignal = repairController.signal;
   const attemptedHeadingIds = new Set<string>();
   let progress: OutlineCleanProgress | undefined;
   let issue: string | undefined;
@@ -148,7 +157,8 @@ export async function cleanDocsOutline(
   let initialRemaining: number | undefined;
   let repairFailure: string | undefined;
 
-  while (!watchdog.aborted) {
+  try {
+    while (!timedOut) {
     if (stop.aborted && maxClicks === 0 && !bridgeFailed) return { status: 'stopped', progress };
     let result: DocsOutlineResponse;
     try {
@@ -252,7 +262,11 @@ export async function cleanDocsOutline(
       stalled = false;
     }
     maxClicks = 30;
-  }
+    }
 
-  return { status: 'incomplete', progress, message: 'The outline run reached its time limit. Retry to continue from the live outline.' };
+    return { status: 'incomplete', progress, message: 'The outline run reached its time limit. Retry to continue from the live outline.' };
+  } finally {
+    clearTimeout(watchdogTimer);
+    stop.removeEventListener('abort', forwardStop);
+  }
 }

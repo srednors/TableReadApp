@@ -1,5 +1,4 @@
-import fs from 'node:fs';
-import path from 'node:path';
+import { base64ToBytes, basename, extname, platform, type HttpResponse } from '../../tauri/platform';
 import { configStore } from './configStore';
 import { cacheManager } from './cacheManager';
 import { analyzeWavFileLoudness, smoothWavBuffer, WavLoudnessInfo } from './wavProcessor';
@@ -52,7 +51,7 @@ const LOOKAHEAD_MIN_INTERVAL_MS = 4500;
 const MAX_AUTO_RETRY_WAIT_SECONDS = 65;
 
 function inferAudioMimeType(filePath: string): string {
-  const ext = path.extname(filePath || '').toLowerCase();
+  const ext = extname(filePath || '').toLowerCase();
   switch (ext) {
     case '.wav':
       return 'audio/wav';
@@ -275,9 +274,9 @@ export class GeminiTTSService {
       if (voiceType) url.searchParams.set('type', voiceType);
       if (reqPageToken) url.searchParams.set('page_token', reqPageToken);
 
-      const res = await fetch(url.toString(), {
+      const res = await platform.httpFetch(url.toString(), {
         method: 'GET',
-        signal: AbortSignal.timeout(10000)
+        timeoutMs: 10000
       });
 
       if (!res.ok) {
@@ -392,11 +391,11 @@ export class GeminiTTSService {
           voice: voiceBody
         };
 
-        const res = await fetch(url, {
+        const res = await platform.httpFetch(url, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
-          signal: AbortSignal.timeout(20000)
+          timeoutMs: 20000
         });
 
         if (res.ok) {
@@ -456,10 +455,10 @@ export class GeminiTTSService {
     if (!cleanName) {
       throw new Error('Voice name cannot be empty.');
     }
-    if (!params.sourceAudioPath || !fs.existsSync(params.sourceAudioPath)) {
+    if (!params.sourceAudioPath || !(await platform.exists(params.sourceAudioPath))) {
       throw new Error('Please select a valid reference audio file (10–30s of clean speech).');
     }
-    if (!params.consentAudioPath || !fs.existsSync(params.consentAudioPath)) {
+    if (!params.consentAudioPath || !(await platform.exists(params.consentAudioPath))) {
       throw new Error('Please select a valid consent audio file from the same speaker.');
     }
 
@@ -467,8 +466,14 @@ export class GeminiTTSService {
     const languageCode = params.languageCode || config.baseLanguage || 'en-GB';
     const store = params.store !== false;
 
-    const sourceBytes = fs.readFileSync(params.sourceAudioPath);
-    const consentBytes = fs.readFileSync(params.consentAudioPath);
+    const sourceBase64 = await platform.readBase64(params.sourceAudioPath);
+    const consentBase64 = await platform.readBase64(params.consentAudioPath);
+    if (sourceBase64 === null) {
+      throw new Error('Please select a valid reference audio file (10–30s of clean speech).');
+    }
+    if (consentBase64 === null) {
+      throw new Error('Please select a valid consent audio file from the same speaker.');
+    }
 
     const voiceBody: Record<string, any> = {
       model,
@@ -478,11 +483,11 @@ export class GeminiTTSService {
       replicated: {
         source_audio: {
           mime_type: inferAudioMimeType(params.sourceAudioPath),
-          data: sourceBytes.toString('base64')
+          data: sourceBase64
         },
         consent_audio: {
           mime_type: inferAudioMimeType(params.consentAudioPath),
-          data: consentBytes.toString('base64')
+          data: consentBase64
         }
       }
     };
@@ -491,17 +496,17 @@ export class GeminiTTSService {
     }
 
     const url = `https://generativelanguage.googleapis.com/v1beta/voices?key=${apiKey}`;
-    const res = await fetch(url, {
+    const res = await platform.httpFetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ store, voice: voiceBody }),
-      signal: AbortSignal.timeout(45000)
+      timeoutMs: 45000
     });
 
     if (!res.ok) {
       const errText = await res.text().catch(() => '');
       throw new Error(
-        `Voice Replication failed (HTTP ${res.status}): ${errText.slice(0, 300) || res.statusText}`
+        `Voice Replication failed (HTTP ${res.status}): ${errText.slice(0, 300) || `HTTP ${res.status}`}`
       );
     }
 
@@ -544,7 +549,7 @@ export class GeminiTTSService {
         const url = `https://generativelanguage.googleapis.com/v1beta/voices/${encodeURIComponent(
           cleanRemoteName
         )}?key=${config.geminiApiKey}`;
-        await fetch(url, { method: 'DELETE', signal: AbortSignal.timeout(6000) });
+        await platform.httpFetch(url, { method: 'DELETE', timeoutMs: 6000 });
       } catch (e) {
         console.warn('[Gemini Voices API] Remote voice deletion warning:', e);
       }
@@ -625,7 +630,7 @@ export class GeminiTTSService {
     const { audioHash } = options;
 
     // 1. Check disk cache first
-    const cachedPath = cacheManager.getAudioPath(audioHash);
+    const cachedPath = await cacheManager.getAudioPath(audioHash);
     if (cachedPath) {
       return cachedPath;
     }
@@ -663,9 +668,9 @@ export class GeminiTTSService {
 
     // Analyze preceding audio/text for energy & loudness continuity
     const prevAudioPath = options.continuity?.prevAudioHash
-      ? cacheManager.getAudioPath(options.continuity.prevAudioHash)
+      ? await cacheManager.getAudioPath(options.continuity.prevAudioHash)
       : null;
-    const prevLoudness = prevAudioPath ? analyzeWavFileLoudness(prevAudioPath) : null;
+    const prevLoudness = prevAudioPath ? await analyzeWavFileLoudness(prevAudioPath) : null;
     const continuityCue = buildContinuityStyleCue(options.continuity, prevLoudness);
 
     const resolveVoiceName = (voiceIdOrName: string): string => {
@@ -926,7 +931,7 @@ export class GeminiTTSService {
     )}:generateContent?key=${apiKey}`;
 
     const maxRetries = options.isLookahead ? 1 : 3;
-    let res: Response | null = null;
+    let res: HttpResponse | null = null;
 
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
       // Respect active short rate-limit cooldown
@@ -945,11 +950,11 @@ export class GeminiTTSService {
         this.lastLookaheadAt = Date.now();
       }
 
-      res = await fetch(url, {
+      res = await platform.httpFetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(120000)
+        timeoutMs: 120000
       });
 
       if (res.ok) {
@@ -1031,7 +1036,7 @@ export class GeminiTTSService {
       throw new Error('Gemini TTS response did not contain inline audio data.');
     }
 
-    let buffer: Buffer = Buffer.from(base64Data, 'base64');
+    let buffer: Uint8Array = base64ToBytes(base64Data);
     let ext = 'wav';
     if (mimeType.includes('mp3')) ext = 'mp3';
     else if (mimeType.includes('ogg')) ext = 'ogg';
@@ -1044,7 +1049,7 @@ export class GeminiTTSService {
     }
 
     // Save to cache
-    const savedPath = cacheManager.saveAudio(audioHash, buffer, ext, {
+    const savedPath = await cacheManager.saveAudio(audioHash, buffer, ext, {
       audioHash,
       dramatistHash,
       contentHash,
@@ -1095,11 +1100,11 @@ export class GeminiTTSService {
     const audioHash = cacheManager.computeHash(hashPayload);
 
     // 1. Check disk cache first
-    const cachedPath = cacheManager.getAudioPath(audioHash);
+    const cachedPath = await cacheManager.getAudioPath(audioHash);
     if (cachedPath) {
       return {
         audioPath: cachedPath,
-        audioUrl: `audio://localhost/${path.basename(cachedPath)}`
+        audioUrl: `audio://localhost/${basename(cachedPath)}`
       };
     }
 
@@ -1122,7 +1127,7 @@ export class GeminiTTSService {
 
     return {
       audioPath: savedPath,
-      audioUrl: `audio://localhost/${path.basename(savedPath)}`
+      audioUrl: `audio://localhost/${basename(savedPath)}`
     };
   }
 }

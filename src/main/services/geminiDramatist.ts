@@ -1,3 +1,4 @@
+import { platform } from '../../tauri/platform';
 import { configStore } from './configStore';
 import { cacheManager } from './cacheManager';
 import {
@@ -29,7 +30,7 @@ export class GeminiDramatistService {
     continuityContext?: DramatistContinuityContext
   ): Promise<string> {
     // 1. Check disk cache first
-    const cached = cacheManager.getDramatistText(dramatistHash);
+    const cached = await cacheManager.getDramatistText(dramatistHash);
     if (cached && cached.trim()) {
       return cached;
     }
@@ -112,7 +113,7 @@ ${promptText}`;
         );
         if (result && result.trim()) {
           // Save to cache
-          cacheManager.saveDramatistText(dramatistHash, result);
+          await cacheManager.saveDramatistText(dramatistHash, result);
           return result;
         }
       } catch (err: any) {
@@ -171,11 +172,11 @@ ${promptText}`;
       ]
     };
 
-    const res = await fetch(url, {
+    const res = await platform.httpFetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(120000)
+      timeoutMs: 120000
     });
 
     if (!res.ok) {

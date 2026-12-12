@@ -1,13 +1,19 @@
-import fs from 'node:fs';
-import path from 'node:path';
-import os from 'node:os';
-import http from 'node:http';
-import { OAuth2Client } from 'google-auth-library';
+import { joinPath, platform } from '../../tauri/platform';
 
 interface DesktopOAuthClient {
   client_id: string;
   client_secret: string;
   redirect_uris?: string[];
+}
+
+interface StoredOAuthToken {
+  access_token?: string;
+  token?: string;
+  refresh_token?: string;
+  expiry_date?: number;
+  expires_in?: number;
+  token_type?: string;
+  scope?: string;
 }
 
 declare const __TABLEREAD_DESKTOP_OAUTH__: DesktopOAuthClient | null;
@@ -18,69 +24,71 @@ const SCOPES = [
   'https://www.googleapis.com/auth/drive.readonly'
 ];
 
-// Locations to check for credentials
-const SCREENPLAY_READER_CREDS = path.join(os.homedir(), '.screenplayReader', 'credentials');
-const TABLE_READ_CREDS = path.join(os.homedir(), '.tableread', 'credentials');
+function getScreenplayReaderCredsDir(): string {
+  return joinPath(platform.homeDir(), '.screenplayReader', 'credentials');
+}
+
+export function getTableReadCredsDir(): string {
+  return joinPath(platform.homeDir(), '.tableread', 'credentials');
+}
 
 export class GoogleAuthService {
-  private oauth2Client: OAuth2Client | null = null;
-  private authServer: http.Server | null = null;
+  private cachedToken: StoredOAuthToken | null = null;
+  private initialized = false;
 
-  constructor() {
-    this.ensureDirs();
-  }
-
-  private ensureDirs() {
-    if (!fs.existsSync(TABLE_READ_CREDS)) {
-      fs.mkdirSync(TABLE_READ_CREDS, { recursive: true });
-    }
+  public async init(): Promise<void> {
+    if (this.initialized) return;
+    const credsDir = getTableReadCredsDir();
+    await platform.mkdir(credsDir);
 
     // Auto-migrate credentials.json from ScreenplayReader if TableRead doesn't have one yet
-    const localCreds = path.join(TABLE_READ_CREDS, 'credentials.json');
-    const sprCreds = path.join(SCREENPLAY_READER_CREDS, 'credentials.json');
-    if (!fs.existsSync(localCreds) && fs.existsSync(sprCreds)) {
+    const localCreds = joinPath(credsDir, 'credentials.json');
+    const sprCreds = joinPath(getScreenplayReaderCredsDir(), 'credentials.json');
+    if (!(await platform.exists(localCreds)) && (await platform.exists(sprCreds))) {
       try {
-        fs.copyFileSync(sprCreds, localCreds);
+        await platform.copyFile(sprCreds, localCreds);
       } catch (err) {
         console.warn('Could not auto-import credentials.json from ScreenplayReader:', err);
       }
     }
+    this.initialized = true;
   }
 
-  private findCredentialsPath(): { credsPath: string | null; tokenPath: string | null } {
-    // 1. Check TableRead local credentials
-    const localCreds = path.join(TABLE_READ_CREDS, 'credentials.json');
-    const localToken = path.join(TABLE_READ_CREDS, 'token.json');
+  private async findCredentialsPath(): Promise<{ credsPath: string | null; tokenPath: string | null }> {
+    await this.init();
+    const credsDir = getTableReadCredsDir();
+    const localCreds = joinPath(credsDir, 'credentials.json');
+    const localToken = joinPath(credsDir, 'token.json');
 
     let credsPath: string | null = null;
-    if (fs.existsSync(localCreds)) {
+    if (await platform.exists(localCreds)) {
       credsPath = localCreds;
     } else {
-      const sprCreds = path.join(SCREENPLAY_READER_CREDS, 'credentials.json');
-      if (fs.existsSync(sprCreds)) {
+      const sprCreds = joinPath(getScreenplayReaderCredsDir(), 'credentials.json');
+      if (await platform.exists(sprCreds)) {
         credsPath = sprCreds;
       }
     }
 
-    // TableRead strictly uses its own token.json to avoid stale cross-app Python token collisions
-    const tokenPath = fs.existsSync(localToken) ? localToken : null;
-
+    const tokenPath = (await platform.exists(localToken)) ? localToken : null;
     return { credsPath, tokenPath };
   }
 
-  private readOAuthClient(credsPath: string | null): DesktopOAuthClient | null {
+  private async readOAuthClient(credsPath: string | null): Promise<DesktopOAuthClient | null> {
     if (!credsPath) return bundledClient;
-    const credentials = JSON.parse(fs.readFileSync(credsPath, 'utf-8'));
+    const raw = await platform.readText(credsPath);
+    if (!raw) return null;
+    const credentials = JSON.parse(raw);
     return credentials.installed || credentials.web || null;
   }
 
-  public getStatus(): {
+  public async getStatus(): Promise<{
     isAuthenticated: boolean;
     hasCredentialsConfig: boolean;
     source: string;
     credsPath: string | null;
-  } {
-    const { credsPath, tokenPath } = this.findCredentialsPath();
+  }> {
+    const { credsPath, tokenPath } = await this.findCredentialsPath();
     const hasCredentialsConfig = Boolean(credsPath || bundledClient);
     const isAuthenticated = hasCredentialsConfig && !!tokenPath;
     const source = credsPath
@@ -93,24 +101,14 @@ export class GoogleAuthService {
   }
 
   public async resetAuth(): Promise<{ success: boolean }> {
-    const localToken = path.join(TABLE_READ_CREDS, 'token.json');
-    if (fs.existsSync(localToken)) {
-      try {
-        fs.unlinkSync(localToken);
-      } catch (err) {
-        console.warn('Could not remove stale token.json:', err);
-      }
+    const localToken = joinPath(getTableReadCredsDir(), 'token.json');
+    try {
+      await platform.remove(localToken);
+    } catch (err) {
+      console.warn('Could not remove stale token.json:', err);
     }
-
-    this.oauth2Client = null;
-
-    if (this.authServer) {
-      try {
-        this.authServer.close();
-      } catch {}
-      this.authServer = null;
-    }
-
+    this.cachedToken = null;
+    await platform.oauthCancelCallback().catch(() => {});
     return { success: true };
   }
 
@@ -153,12 +151,37 @@ export class GoogleAuthService {
     );
   }
 
-  public async getClient(): Promise<OAuth2Client> {
-    if (this.oauth2Client) {
-      return this.oauth2Client;
+  private async exchangeToken(params: Record<string, string>): Promise<StoredOAuthToken> {
+    const body = new URLSearchParams(params).toString();
+    const res = await platform.httpFetch('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body,
+      timeoutMs: 20_000
+    });
+    const text = await res.text();
+    let parsed: any = {};
+    try {
+      parsed = text ? JSON.parse(text) : {};
+    } catch {
+      parsed = {};
     }
+    if (!res.ok) {
+      const err: any = new Error(
+        parsed.error_description || parsed.error || `Google OAuth token error (HTTP ${res.status})`
+      );
+      err.status = res.status;
+      err.response = { status: res.status, data: parsed };
+      throw err;
+    }
+    const expiryDate = typeof parsed.expires_in === 'number'
+      ? Date.now() + parsed.expires_in * 1000
+      : undefined;
+    return { ...parsed, ...(expiryDate ? { expiry_date: expiryDate } : {}) };
+  }
 
-    const { credsPath, tokenPath } = this.findCredentialsPath();
+  public async getAccessToken(forceRefresh = false): Promise<string> {
+    const { credsPath, tokenPath } = await this.findCredentialsPath();
     if (!credsPath && !bundledClient) {
       throw new Error(
         'Google OAuth credentials.json not found. Please place credentials.json in ~/.tableread/credentials/ or configure it in Settings.'
@@ -171,52 +194,66 @@ export class GoogleAuthService {
       );
     }
 
-    const installed = this.readOAuthClient(credsPath);
+    const installed = await this.readOAuthClient(credsPath);
     if (!installed) {
       throw new Error('Invalid credentials.json: Missing "installed" or "web" OAuth client configuration.');
     }
 
-    const { client_id, client_secret, redirect_uris } = installed;
-    const redirectUri = redirect_uris?.[0] || 'http://localhost:3849/oauth2callback';
-
-    const client = new OAuth2Client(client_id, client_secret, redirectUri);
-
-    try {
-      const token = JSON.parse(fs.readFileSync(tokenPath, 'utf-8'));
-      if (token.token && !token.access_token) {
-        token.access_token = token.token;
-      }
-      client.setCredentials(token);
-
-      // Save refreshed tokens automatically
-      client.on('tokens', (newTokens) => {
-        try {
-          const currentToken = fs.existsSync(tokenPath) ? JSON.parse(fs.readFileSync(tokenPath, 'utf-8')) : {};
-          const merged = { ...currentToken, ...newTokens };
-          fs.writeFileSync(tokenPath, JSON.stringify(merged, null, 2));
-        } catch (e) {
-          console.error('Failed to save refreshed token:', e);
+    if (!this.cachedToken) {
+      try {
+        const raw = await platform.readText(tokenPath);
+        if (!raw) throw new Error('Missing token');
+        const parsed: StoredOAuthToken = JSON.parse(raw);
+        if (parsed.token && !parsed.access_token) {
+          parsed.access_token = parsed.token;
         }
-      });
-    } catch (e) {
-      await this.resetAuth();
-      throw new Error('AUTH_EXPIRED: Stored Google token is invalid or expired. Please sign in again.');
+        this.cachedToken = parsed;
+      } catch {
+        await this.resetAuth();
+        throw new Error('AUTH_EXPIRED: Stored Google token is invalid or expired. Please sign in again.');
+      }
     }
 
-    this.oauth2Client = client;
-    return client;
+    const token = this.cachedToken;
+    const isFresh =
+      !forceRefresh &&
+      Boolean(token.access_token) &&
+      (!token.expiry_date || token.expiry_date > Date.now() + 60_000);
+
+    if (isFresh && token.access_token) {
+      return token.access_token;
+    }
+
+    if (!token.refresh_token) {
+      if (!forceRefresh && token.access_token) {
+        return token.access_token;
+      }
+      await this.resetAuth();
+      throw new Error('AUTH_EXPIRED: Google session expired or invalid (no access, refresh token). Please sign in again.');
+    }
+
+    const refreshed = await this.exchangeToken({
+      client_id: installed.client_id,
+      client_secret: installed.client_secret,
+      refresh_token: token.refresh_token,
+      grant_type: 'refresh_token'
+    });
+    const merged: StoredOAuthToken = { ...token, ...refreshed };
+    this.cachedToken = merged;
+    try {
+      await platform.writeText(tokenPath, JSON.stringify(merged, null, 2));
+    } catch (e) {
+      console.error('Failed to save refreshed token:', e);
+    }
+    if (!merged.access_token) {
+      throw new Error('AUTH_EXPIRED: Google token refresh did not return an access token.');
+    }
+    return merged.access_token;
   }
 
   public async startAuthFlow(): Promise<{ success: boolean; error?: string }> {
-    // If a server is already listening, close it
-    if (this.authServer) {
-      try {
-        this.authServer.close();
-      } catch {}
-      this.authServer = null;
-    }
-
-    let { credsPath } = this.findCredentialsPath();
+    await this.init();
+    let { credsPath } = await this.findCredentialsPath();
     if (!credsPath && !bundledClient) {
       return {
         success: false,
@@ -224,161 +261,55 @@ export class GoogleAuthService {
       };
     }
 
-    // Ensure credentials.json is copied to TABLE_READ_CREDS if it was in ScreenplayReader
-    const localCredsPath = path.join(TABLE_READ_CREDS, 'credentials.json');
-    if (credsPath && !fs.existsSync(localCredsPath) && fs.existsSync(credsPath)) {
+    const localCredsPath = joinPath(getTableReadCredsDir(), 'credentials.json');
+    if (credsPath && !(await platform.exists(localCredsPath)) && (await platform.exists(credsPath))) {
       try {
-        fs.copyFileSync(credsPath, localCredsPath);
+        await platform.copyFile(credsPath, localCredsPath);
         credsPath = localCredsPath;
       } catch (err) {
         console.warn('Could not copy credentials.json to local dir:', err);
       }
     }
 
-    const installed = this.readOAuthClient(credsPath);
+    const installed = await this.readOAuthClient(credsPath);
     if (!installed) {
       return { success: false, error: 'Invalid credentials.json: Missing "installed" or "web" OAuth client configuration.' };
     }
 
     const port = 3849;
     const redirectUri = `http://localhost:${port}/oauth2callback`;
-    const client = new OAuth2Client(installed.client_id, installed.client_secret, redirectUri);
+    const authUrl = new URL('https://accounts.google.com/o/oauth2/v2/auth');
+    authUrl.searchParams.set('client_id', installed.client_id);
+    authUrl.searchParams.set('redirect_uri', redirectUri);
+    authUrl.searchParams.set('response_type', 'code');
+    authUrl.searchParams.set('scope', SCOPES.join(' '));
+    authUrl.searchParams.set('access_type', 'offline');
+    authUrl.searchParams.set('prompt', 'consent');
 
-    return new Promise((resolve) => {
-      let resolved = false;
+    try {
+      const callback = await platform.oauthWaitCallback(port, authUrl.toString(), 180_000);
+      if (callback.error || !callback.code) {
+        return {
+          success: false,
+          error: callback.error || 'No authorization code returned'
+        };
+      }
 
-      const server = http.createServer(async (req, res) => {
-        try {
-          const reqUrl = req.url || '';
-          if (!reqUrl.startsWith('/oauth2callback') && !reqUrl.startsWith('/?code=')) {
-            res.writeHead(404);
-            res.end();
-            return;
-          }
-
-          const url = new URL(reqUrl, `http://localhost:${port}`);
-          const code = url.searchParams.get('code');
-          const errorParam = url.searchParams.get('error');
-
-          if (errorParam) {
-            res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-            res.end(`
-              <!DOCTYPE html>
-              <html lang="en">
-                <head>
-                  <meta charset="utf-8">
-                  <title>TableRead - Authorization Error</title>
-                </head>
-                <body style="font-family:-apple-system,BlinkMacSystemFont,sans-serif;background:#121316;color:#f87171;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;">
-                  <div style="background:#1c1d22;border:1px solid #7f1d1d;border-radius:12px;padding:32px;text-align:center;max-width:420px;">
-                    <h2 style="margin:0 0 8px 0;font-size:16px;font-weight:600;color:#fca5a5;">Authorization denied</h2>
-                    <p style="margin:0;font-size:13px;color:#94a3b8;">${errorParam}</p>
-                  </div>
-                </body>
-              </html>
-            `);
-            cleanup();
-            if (!resolved) {
-              resolved = true;
-              resolve({ success: false, error: `Google authorization denied: ${errorParam}` });
-            }
-            return;
-          }
-
-          if (!code) {
-            res.writeHead(400, { 'Content-Type': 'text/html; charset=utf-8' });
-            res.end('<h1 style="font-size:16px;color:#333;">Authorization failed: No code received.</h1>');
-            cleanup();
-            if (!resolved) {
-              resolved = true;
-              resolve({ success: false, error: 'No authorization code returned' });
-            }
-            return;
-          }
-
-          const { tokens } = await client.getToken(code);
-          client.setCredentials(tokens);
-
-          // Save to TableRead credentials token.json
-          const saveTokenPath = path.join(TABLE_READ_CREDS, 'token.json');
-          fs.writeFileSync(saveTokenPath, JSON.stringify(tokens, null, 2));
-
-          this.oauth2Client = client;
-
-          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-          res.end(`
-            <!DOCTYPE html>
-            <html lang="en">
-              <head>
-                <meta charset="utf-8">
-                <title>TableRead - Connected</title>
-              </head>
-              <body style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:#121316;color:#f1f5f9;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;">
-                <div style="background:#1c1d22;border:1px solid #2d2e35;border-radius:12px;padding:36px;text-align:center;max-width:400px;box-shadow:0 12px 32px rgba(0,0,0,0.5);">
-                  <h2 style="margin:0 0 12px 0;font-size:17px;font-weight:600;color:#ffffff;">Authentication complete</h2>
-                  <p style="margin:0;color:#94a3b8;font-size:13px;line-height:1.5;">You can close this tab and return to <strong>TableRead</strong>. Your Google Drive screenplays are now ready.</p>
-                </div>
-              </body>
-            </html>
-          `);
-
-          cleanup();
-          if (!resolved) {
-            resolved = true;
-            resolve({ success: true });
-          }
-        } catch (err: any) {
-          res.writeHead(500, { 'Content-Type': 'text/html' });
-          res.end(`<h1>Authentication error</h1><p>${err.message}</p>`);
-          cleanup();
-          if (!resolved) {
-            resolved = true;
-            resolve({ success: false, error: err.message });
-          }
-        }
+      const tokens = await this.exchangeToken({
+        code: callback.code,
+        client_id: installed.client_id,
+        client_secret: installed.client_secret,
+        redirect_uri: redirectUri,
+        grant_type: 'authorization_code'
       });
 
-      this.authServer = server;
-
-      const cleanup = () => {
-        try {
-          server.close();
-        } catch {}
-        this.authServer = null;
-        if (timeout) clearTimeout(timeout);
-      };
-
-      const timeout = setTimeout(() => {
-        if (!resolved) {
-          resolved = true;
-          cleanup();
-          resolve({ success: false, error: 'Authentication timed out. Please try again.' });
-        }
-      }, 180000);
-
-      server.on('error', (err: any) => {
-        cleanup();
-        if (!resolved) {
-          resolved = true;
-          resolve({ success: false, error: `Auth server error: ${err.message}` });
-        }
-      });
-
-      server.listen(port, () => {
-        const authUrl = client.generateAuthUrl({
-          access_type: 'offline',
-          scope: SCOPES,
-          prompt: 'consent'
-        });
-
-        // Open in default browser
-        import('../../tauri/desktopHost').then(({ shell }) => {
-          return shell.openExternal(authUrl);
-        }).catch(() => {
-          console.log('Authorize URL:', authUrl);
-        });
-      });
-    });
+      const saveTokenPath = joinPath(getTableReadCredsDir(), 'token.json');
+      await platform.writeText(saveTokenPath, JSON.stringify(tokens, null, 2));
+      this.cachedToken = tokens;
+      return { success: true };
+    } catch (err: any) {
+      return { success: false, error: err?.message || String(err) };
+    }
   }
 }
 

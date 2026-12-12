@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "TableRead Tauri",
+  "productName": "TableRead",
   "version": "1.0.0",
-  "identifier": "com.tableread.app.tauri-preview",
+  "identifier": "com.tableread.app",
   "build": { "frontendDist": "../dist-tauri" },
   "app": {
     "macOSPrivateApi": true,
@@ -33,11 +33,6 @@
     "active": true,
     "targets": ["app"],
     "icon": ["../build/icon.icns", "../build/icon.png"],
-    "externalBin": ["generated/node"],
-    "resources": {
-      "generated/backend.cjs": "backend.cjs",
-      "generated/node-LICENSE.txt": "node-LICENSE.txt"
-    },
     "macOS": { "minimumSystemVersion": "12.3", "entitlements": "Entitlements.plist" }
   }
 }

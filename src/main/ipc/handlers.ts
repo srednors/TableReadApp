@@ -1,6 +1,5 @@
 import { ipcMain, dialog, shell, app, type WebContents } from '../../tauri/desktopHost';
-import fs from 'node:fs';
-import path from 'node:path';
+import { basename, dirname, joinPath, platform } from '../../tauri/platform';
 import { configStore, AppConfigData } from '../services/configStore';
 import { googleAuthService } from '../services/googleAuth';
 import { googleDocsService } from '../services/googleDocs';
@@ -15,10 +14,10 @@ import {
 import { createKindleEpub } from '../services/kindleExport';
 import type { KindleExportOptions, PdfExportOptions } from '../../renderer/types/screenplay';
 import { geminiDramatistService } from '../services/geminiDramatist';
-import { geminiTTSService, GEMINI_PREBUILT_VOICES } from '../services/geminiTTS';
+import { geminiTTSService } from '../services/geminiTTS';
 import { listAvailableGeminiModels } from '../services/geminiModels';
 import { getLivePricing } from '../services/livePricing';
-import { cacheManager, AUDIO_CACHE_DIR } from '../services/cacheManager';
+import { cacheManager, getAudioCacheDir } from '../services/cacheManager';
 import { exportScreenplayWav, getAudioDuration } from '../services/screenplayAudio';
 
 function validateAudioHashes(hashes: unknown): asserts hashes is string[] {
@@ -48,7 +47,7 @@ export function registerIpcHandlers() {
   });
 
   ipcMain.handle('config:save', async (_, updates: Partial<AppConfigData>) => {
-    return configStore.save(updates);
+    return configStore.saveAsync(updates);
   });
 
   // Auth
@@ -74,7 +73,7 @@ export function registerIpcHandlers() {
   });
 
   ipcMain.handle('docs:cleanOutline', async (event, docId: string): Promise<OutlineCleanResult> => {
-    if (process.platform !== 'darwin') {
+    if (platform.osPlatform() !== 'darwin') {
       return { status: 'incomplete', message: 'Clean Outline requires Google Chrome on macOS.' };
     }
     if (typeof docId !== 'string' || !/^[\w-]+$/.test(docId) || docId.startsWith('sample_')) {
@@ -87,10 +86,15 @@ export function registerIpcHandlers() {
     const sender = event.sender;
     outlineRun = { senderId: sender.id, stop };
     sender.once('destroyed', stopOnClose);
+
+    const requestStop = new AbortController();
+    const forwardStop = () => requestStop.abort();
+    stop.signal.addEventListener('abort', forwardStop, { once: true });
+    const requestTimer = setTimeout(() => requestStop.abort(), 15_000);
     try {
-      const outlineSource = await googleDocsService.getOutlineSource(
-        docId, AbortSignal.any([stop.signal, AbortSignal.timeout(15_000)])
-      );
+      const outlineSource = await googleDocsService.getOutlineSource(docId, requestStop.signal);
+      clearTimeout(requestTimer);
+      stop.signal.removeEventListener('abort', forwardStop);
       return await cleanDocsOutline(docId, outlineSource, progress => {
         if (!sender.isDestroyed()) sender.send('docs:outlineProgress', progress);
       }, stop.signal);
@@ -101,6 +105,8 @@ export function registerIpcHandlers() {
         : 'TableRead could not verify the screenplay tab with Google Docs. Check the connection and try again.';
       return { status: 'incomplete', message };
     } finally {
+      clearTimeout(requestTimer);
+      stop.signal.removeEventListener('abort', forwardStop);
       sender.removeListener('destroyed', stopOnClose);
       outlineRun = undefined;
     }
@@ -141,7 +147,7 @@ export function registerIpcHandlers() {
       const downloadsDir = app.getPath('downloads');
       const saveResult = await dialog.showSaveDialog({
         title: 'Export Screenplay PDF',
-        defaultPath: path.join(downloadsDir, defaultFilename),
+        defaultPath: joinPath(downloadsDir, defaultFilename),
         filters: [{ name: 'PDF Document', extensions: ['pdf'] }]
       });
 
@@ -160,7 +166,7 @@ export function registerIpcHandlers() {
     const epub = createKindleEpub(options);
     const saveResult = await dialog.showSaveDialog({
       title: 'Export Screenplay for Kindle',
-      defaultPath: path.join(app.getPath('downloads'), `${sanitizePdfFilename(options.title)}.epub`),
+      defaultPath: joinPath(app.getPath('downloads'), `${sanitizePdfFilename(options.title)}.epub`),
       filters: [{ name: 'Kindle EPUB', extensions: ['epub'] }]
     });
     if (saveResult.canceled || !saveResult.filePath) {
@@ -168,19 +174,7 @@ export function registerIpcHandlers() {
     }
 
     const filePath = /\.epub$/i.test(saveResult.filePath) ? saveResult.filePath : `${saveResult.filePath}.epub`;
-    const directory = await fs.promises.mkdtemp(path.join(path.dirname(filePath), '.tableread-epub-'));
-    const temporaryFile = path.join(directory, 'screenplay.epub');
-    try {
-      await fs.promises.writeFile(temporaryFile, epub);
-      if (filePath === saveResult.filePath) {
-        await fs.promises.rename(temporaryFile, filePath);
-      } else {
-        // The save dialog only confirmed the literal path it returned.
-        await fs.promises.link(temporaryFile, filePath);
-      }
-    } finally {
-      await fs.promises.rm(directory, { recursive: true, force: true });
-    }
+    await platform.atomicWriteBytes(filePath, epub, filePath === saveResult.filePath);
     shell.showItemInFolder(filePath);
     return { success: true, canceled: false, filePath };
   });
@@ -189,31 +183,34 @@ export function registerIpcHandlers() {
     validateAudioHashes(audioHashes);
     if (!audioHashes.length) throw new Error('There are no audio parts to export.');
 
-    const getSourcePaths = () => audioHashes.map((hash, index) => {
-      const source = cacheManager.getAudioPath(hash);
-      if (!source) throw new Error(`Audio part ${index + 1} is missing. Process it and try again.`);
-      return source;
-    });
+    const getSourcePaths = () =>
+      Promise.all(
+        audioHashes.map(async (hash, index) => {
+          const source = await cacheManager.getAudioPath(hash);
+          if (!source) throw new Error(`Audio part ${index + 1} is missing. Process it and try again.`);
+          return source;
+        })
+      );
 
     const sender = event.sender;
     const stop = new AbortController();
     const stopOnClose = () => stop.abort();
     sender.once('destroyed', stopOnClose);
     try {
-      getSourcePaths();
+      await getSourcePaths();
       const result = await dialog.showSaveDialog({
         title: 'Export Screenplay Audio',
-        defaultPath: path.join(app.getPath('downloads'), `${sanitizePdfFilename(title)}.wav`),
+        defaultPath: joinPath(app.getPath('downloads'), `${sanitizePdfFilename(title)}.wav`),
         filters: [{ name: 'WAV Audio', extensions: ['wav'] }]
       });
       if (result.canceled || !result.filePath || stop.signal.aborted) return { canceled: true };
 
-      const destinationDirectory = await fs.promises.realpath(path.dirname(result.filePath));
-      if (destinationDirectory === await fs.promises.realpath(AUDIO_CACHE_DIR)) {
+      const destinationDirectory = await platform.realpath(dirname(result.filePath));
+      if (destinationDirectory === await platform.realpath(getAudioCacheDir())) {
         throw new Error('Choose a folder outside TableRead’s audio cache.');
       }
-      const destination = path.join(destinationDirectory, path.basename(result.filePath));
-      await exportScreenplayWav(getSourcePaths(), destination, stop.signal);
+      const destination = joinPath(destinationDirectory, basename(result.filePath));
+      await exportScreenplayWav(await getSourcePaths(), destination, stop.signal);
       shell.showItemInFolder(destination);
       return { canceled: false, filePath: destination };
     } catch (error) {
@@ -255,7 +252,7 @@ export function registerIpcHandlers() {
     notifyAudioCacheChanged(event.sender, options.audioHash);
     return {
       audioPath: savedPath,
-      audioUrl: `audio://localhost/${path.basename(savedPath)}`
+      audioUrl: `audio://localhost/${basename(savedPath)}`
     };
   });
 
@@ -364,7 +361,7 @@ export function registerIpcHandlers() {
     const durations = new Map<string, number | null>();
     for (let i = 0; i < uniqueHashes.length; i += 16) {
       await Promise.all(uniqueHashes.slice(i, i + 16).map(async hash => {
-        const source = cacheManager.getAudioPath(hash);
+        const source = await cacheManager.getAudioPath(hash);
         durations.set(hash, source ? await getAudioDuration(source) : null);
       }));
     }
@@ -372,9 +369,9 @@ export function registerIpcHandlers() {
   });
 
   ipcMain.handle('cache:getAudioUrl', async (_, audioHash: string) => {
-    const p = cacheManager.getAudioPath(audioHash);
+    const p = await cacheManager.getAudioPath(audioHash);
     if (p) {
-      return `audio://localhost/${path.basename(p)}`;
+      return `audio://localhost/${basename(p)}`;
     }
     return null;
   });
@@ -386,14 +383,14 @@ export function registerIpcHandlers() {
   ipcMain.handle(
     'cache:invalidateChunk',
     async (event, { audioHash, dramatistHash }: { audioHash?: string; dramatistHash?: string }) => {
-      cacheManager.invalidateChunk(audioHash, dramatistHash);
+      await cacheManager.invalidateChunk(audioHash, dramatistHash);
       if (audioHash) notifyAudioCacheChanged(event.sender, audioHash);
       return { success: true };
     }
   );
 
   ipcMain.handle('cache:clear', async (event) => {
-    cacheManager.clearCache();
+    await cacheManager.clearCache();
     notifyAudioCacheChanged(event.sender);
     return { success: true };
   });
@@ -414,7 +411,7 @@ export function registerIpcHandlers() {
       return {
         success: true,
         filePath: res.filePaths[0],
-        fileName: path.basename(res.filePaths[0])
+        fileName: basename(res.filePaths[0])
       };
     }
     return { success: false };
@@ -428,12 +425,10 @@ export function registerIpcHandlers() {
 
     if (!res.canceled && res.filePaths.length > 0) {
       const src = res.filePaths[0];
-      const targetDir = path.join(process.env.HOME || '', '.tableread', 'credentials');
-      if (!fs.existsSync(targetDir)) {
-        fs.mkdirSync(targetDir, { recursive: true });
-      }
-      const target = path.join(targetDir, 'credentials.json');
-      fs.copyFileSync(src, target);
+      const targetDir = joinPath(platform.homeDir(), '.tableread', 'credentials');
+      await platform.mkdir(targetDir);
+      const target = joinPath(targetDir, 'credentials.json');
+      await platform.copyFile(src, target);
       // Invalidate any old client session and clear stale tokens from previous project
       await googleAuthService.resetAuth();
       return { success: true, targetPath: target };

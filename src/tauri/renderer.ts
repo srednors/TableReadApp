@@ -1,8 +1,8 @@
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { attachDesktopEvents } from './rendererHost';
+import { startDesktopHost } from './rendererHost';
 
 async function start() {
-  await attachDesktopEvents();
+  await startDesktopHost();
   await import('./desktopApi');
 
   document.addEventListener('mousedown', (event) => {

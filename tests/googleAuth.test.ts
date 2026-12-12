@@ -62,8 +62,8 @@ describe('GoogleAuthService & GoogleDocsService', () => {
     expect(res.success).toBe(true);
   });
 
-  it('reports auth status structure correctly', () => {
-    const status = googleAuthService.getStatus();
+  it('reports auth status structure correctly', async () => {
+    const status = await googleAuthService.getStatus();
     expect(typeof status.hasCredentialsConfig).toBe('boolean');
     expect(typeof status.isAuthenticated).toBe('boolean');
     expect(typeof status.source).toBe('string');

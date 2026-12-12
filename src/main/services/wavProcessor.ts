@@ -1,4 +1,4 @@
-import fs from 'node:fs';
+import { platform } from '../../tauri/platform';
 
 export interface WavLoudnessInfo {
   sampleRate: number;
@@ -32,14 +32,23 @@ function dbToLinear(db: number): number {
   return Math.pow(10, db / 20);
 }
 
+function readAscii(bytes: Uint8Array, start: number, end: number): string {
+  let out = '';
+  for (let i = start; i < end; i++) {
+    out += String.fromCharCode(bytes[i]);
+  }
+  return out;
+}
+
 /**
  * Parses a RIFF/WAVE 16-bit PCM header and locates the fmt and data subchunks.
  */
-export function parseWavHeader(buffer: Buffer, fileSize = buffer.length): ParsedWavPcm | null {
+export function parseWavHeader(buffer: Uint8Array, fileSize = buffer.length): ParsedWavPcm | null {
   if (!buffer || buffer.length < 44) return null;
-  if (buffer.toString('ascii', 0, 4) !== 'RIFF') return null;
-  if (buffer.toString('ascii', 8, 12) !== 'WAVE') return null;
+  if (readAscii(buffer, 0, 4) !== 'RIFF') return null;
+  if (readAscii(buffer, 8, 12) !== 'WAVE') return null;
 
+  const view = new DataView(buffer.buffer, buffer.byteOffset, buffer.byteLength);
   let offset = 12;
   let audioFormat = 0;
   let numChannels = 0;
@@ -49,15 +58,15 @@ export function parseWavHeader(buffer: Buffer, fileSize = buffer.length): Parsed
   let dataSize = 0;
 
   while (offset + 8 <= buffer.length) {
-    const chunkId = buffer.toString('ascii', offset, offset + 4);
-    const chunkSize = buffer.readUInt32LE(offset + 4);
+    const chunkId = readAscii(buffer, offset, offset + 4);
+    const chunkSize = view.getUint32(offset + 4, true);
     const payloadOffset = offset + 8;
 
     if (chunkId === 'fmt ' && chunkSize >= 16 && payloadOffset + 16 <= buffer.length) {
-      audioFormat = buffer.readUInt16LE(payloadOffset);
-      numChannels = buffer.readUInt16LE(payloadOffset + 2);
-      sampleRate = buffer.readUInt32LE(payloadOffset + 4);
-      bitsPerSample = buffer.readUInt16LE(payloadOffset + 14);
+      audioFormat = view.getUint16(payloadOffset, true);
+      numChannels = view.getUint16(payloadOffset + 2, true);
+      sampleRate = view.getUint32(payloadOffset + 4, true);
+      bitsPerSample = view.getUint16(payloadOffset + 14, true);
     } else if (chunkId === 'data') {
       dataOffset = payloadOffset;
       dataSize = Math.min(chunkSize, Math.max(0, fileSize - payloadOffset));
@@ -89,7 +98,8 @@ export function parseWavHeader(buffer: Buffer, fileSize = buffer.length): Parsed
 }
 
 function computeWindowSpeechRmsDb(
-  buffer: Buffer,
+  view: DataView,
+  bufferLength: number,
   dataOffset: number,
   startSample: number,
   endSample: number
@@ -102,8 +112,8 @@ function computeWindowSpeechRmsDb(
 
   for (let i = clampedStart; i < clampedEnd; i++) {
     const byteOffset = dataOffset + i * 2;
-    if (byteOffset + 2 > buffer.length) break;
-    const sample = buffer.readInt16LE(byteOffset) / 32768;
+    if (byteOffset + 2 > bufferLength) break;
+    const sample = view.getInt16(byteOffset, true) / 32768;
     const abs = Math.abs(sample);
     if (abs >= SILENCE_FLOOR_LINEAR) {
       sumSq += sample * sample;
@@ -121,10 +131,11 @@ function computeWindowSpeechRmsDb(
 /**
  * Analyzes active-speech RMS loudness (dBFS) across a 16-bit PCM WAV buffer.
  */
-export function analyzeWavBufferLoudness(buffer: Buffer): WavLoudnessInfo | null {
+export function analyzeWavBufferLoudness(buffer: Uint8Array): WavLoudnessInfo | null {
   const parsed = parseWavHeader(buffer);
   if (!parsed) return null;
 
+  const view = new DataView(buffer.buffer, buffer.byteOffset, buffer.byteLength);
   const totalSamples = Math.floor(parsed.dataSize / 2);
   const totalFrames = Math.floor(totalSamples / parsed.numChannels);
   const durationSeconds = totalFrames / parsed.sampleRate;
@@ -134,15 +145,17 @@ export function analyzeWavBufferLoudness(buffer: Buffer): WavLoudnessInfo | null
     Math.floor(parsed.sampleRate * 4.0) * parsed.numChannels
   );
 
-  const speechRmsDb = computeWindowSpeechRmsDb(buffer, parsed.dataOffset, 0, totalSamples);
+  const speechRmsDb = computeWindowSpeechRmsDb(view, buffer.length, parsed.dataOffset, 0, totalSamples);
   const headSpeechRmsDb = computeWindowSpeechRmsDb(
-    buffer,
+    view,
+    buffer.length,
     parsed.dataOffset,
     0,
     windowSamples
   );
   const tailSpeechRmsDb = computeWindowSpeechRmsDb(
-    buffer,
+    view,
+    buffer.length,
     parsed.dataOffset,
     Math.max(0, totalSamples - windowSamples),
     totalSamples
@@ -161,10 +174,11 @@ export function analyzeWavBufferLoudness(buffer: Buffer): WavLoudnessInfo | null
 /**
  * Reads a WAV file from disk and returns loudness metrics, or null if unreadable/non-PCM.
  */
-export function analyzeWavFileLoudness(filePath: string): WavLoudnessInfo | null {
+export async function analyzeWavFileLoudness(filePath: string): Promise<WavLoudnessInfo | null> {
   try {
-    if (!filePath || !fs.existsSync(filePath)) return null;
-    const buf = fs.readFileSync(filePath);
+    if (!filePath) return null;
+    const buf = await platform.readBytes(filePath);
+    if (!buf) return null;
     return analyzeWavBufferLoudness(buf);
   } catch {
     return null;
@@ -177,19 +191,20 @@ export function analyzeWavFileLoudness(filePath: string): WavLoudnessInfo | null
  * eliminate volume jumps and clicks between audio chunks.
  */
 export function smoothWavBuffer(
-  buffer: Buffer,
+  buffer: Uint8Array,
   options: {
     prevSpeechRmsDb?: number | null;
     prevTailRmsDb?: number | null;
   } = {}
-): Buffer {
+): Uint8Array {
   const parsed = parseWavHeader(buffer);
   if (!parsed) return buffer;
 
   const info = analyzeWavBufferLoudness(buffer);
   if (!info || info.speechRmsDb === null) return buffer;
 
-  const out = Buffer.from(buffer);
+  const out = new Uint8Array(buffer);
+  const view = new DataView(out.buffer, out.byteOffset, out.byteLength);
   const totalSamples = Math.floor(parsed.dataSize / 2);
   const totalFrames = Math.floor(totalSamples / parsed.numChannels);
 
@@ -239,7 +254,7 @@ export function smoothWavBuffer(
     for (let ch = 0; ch < parsed.numChannels; ch++) {
       const sampleIdx = frame * parsed.numChannels + ch;
       const byteOffset = parsed.dataOffset + sampleIdx * 2;
-      let val = (out.readInt16LE(byteOffset) / 32768) * frameGain;
+      let val = (view.getInt16(byteOffset, true) / 32768) * frameGain;
 
       // Soft-knee peak limiter above -1.4 dBFS so normalization never clips
       const abs = Math.abs(val);
@@ -250,7 +265,7 @@ export function smoothWavBuffer(
       }
 
       const intVal = clamp(Math.round(val * 32767), -32768, 32767);
-      out.writeInt16LE(intVal, byteOffset);
+      view.setInt16(byteOffset, intVal, true);
     }
   }
 

@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { docs_v1 } from '@googleapis/docs';
+import type { GoogleDocsDocument } from '../src/main/services/googleDocs';
 import {
   googleDocToFountain,
   elementsToFountain,
@@ -13,7 +13,7 @@ import { SAMPLE_SCREENPLAY_ELEMENTS, SAMPLE_SCREENPLAY_TITLE } from '../src/rend
 
 describe('fountainExport', () => {
   it('converts a structured Google Doc to Fountain markup with title page, formatting, lists, and scenes', () => {
-    const sampleDoc: docs_v1.Schema$Document = {
+    const sampleDoc: GoogleDocsDocument = {
       title: 'Test Script',
       lists: {
         'list-1': {

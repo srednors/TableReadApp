@@ -1,8 +1,89 @@
-import { docs as createDocsClient, type docs_v1 } from '@googleapis/docs';
-import { drive as createDriveClient } from '@googleapis/drive';
+import { platform } from '../../tauri/platform';
 import { googleAuthService } from './googleAuth';
 import { DriveFileItem } from '../../renderer/types/screenplay';
 import { normalizeOutlineLabel, type OutlineSource } from './outlineHeadings';
+
+export interface GoogleDocsRgbColor {
+  red?: number;
+  green?: number;
+  blue?: number;
+}
+
+export interface GoogleDocsTextStyle {
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+  foregroundColor?: {
+    color?: {
+      rgbColor?: GoogleDocsRgbColor;
+    };
+  };
+}
+
+export interface GoogleDocsTextRun {
+  content?: string;
+  textStyle?: GoogleDocsTextStyle;
+}
+
+export interface GoogleDocsParagraphElement {
+  textRun?: GoogleDocsTextRun;
+  pageBreak?: Record<string, unknown>;
+}
+
+export interface GoogleDocsParagraphStyle {
+  namedStyleType?: string;
+  headingId?: string;
+  alignment?: string;
+}
+
+export interface GoogleDocsParagraph {
+  paragraphStyle?: GoogleDocsParagraphStyle;
+  bullet?: {
+    listId?: string;
+    nestingLevel?: number;
+  };
+  elements?: GoogleDocsParagraphElement[];
+}
+
+export interface GoogleDocsNestingLevel {
+  glyphType?: string;
+  glyphFormat?: string;
+  glyphSymbol?: string;
+}
+
+export interface GoogleDocsListProperties {
+  nestingLevels?: GoogleDocsNestingLevel[];
+}
+
+export interface GoogleDocsStructuralElement {
+  paragraph?: GoogleDocsParagraph;
+}
+
+export interface GoogleDocsBody {
+  content?: GoogleDocsStructuralElement[];
+}
+
+export interface GoogleDocsDocument {
+  documentId?: string;
+  title?: string;
+  revisionId?: string;
+  lists?: Record<string, { listProperties?: GoogleDocsListProperties }>;
+  body?: GoogleDocsBody;
+  tabs?: Array<{
+    tabProperties?: { tabId?: string };
+    documentTab?: { body?: GoogleDocsBody };
+  }>;
+}
+
+interface DriveFilesResponse {
+  files?: Array<{
+    id?: string;
+    name?: string;
+    modifiedTime?: string;
+    mimeType?: string;
+    iconLink?: string;
+  }>;
+}
 
 export interface RawScriptElement {
   type: string;
@@ -16,24 +97,63 @@ export interface GoogleDocResult {
   elements: RawScriptElement[];
 }
 
-function paragraphText(paragraph: docs_v1.Schema$Paragraph): string {
+function paragraphText(paragraph: GoogleDocsParagraph): string {
   return (paragraph.elements || []).map(element => element.textRun?.content || '').join('').trim();
+}
+
+async function googleApiGet<T>(
+  url: string,
+  options: { timeoutMs?: number; signal?: AbortSignal } = {}
+): Promise<T> {
+  const sendWithToken = async (token: string) => {
+    const res = await platform.httpFetch(url, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${token}` },
+      timeoutMs: options.timeoutMs ?? 20_000,
+      signal: options.signal
+    });
+    return res;
+  };
+
+  let token = await googleAuthService.getAccessToken(false);
+  let res = await sendWithToken(token);
+
+  if (res.status === 401) {
+    token = await googleAuthService.getAccessToken(true);
+    res = await sendWithToken(token);
+  }
+
+  if (!res.ok) {
+    const bodyText = await res.text().catch(() => '');
+    let parsed: any = {};
+    try {
+      parsed = bodyText ? JSON.parse(bodyText) : {};
+    } catch {
+      parsed = {};
+    }
+    const errMsg = parsed?.error?.message || `Google API request failed (HTTP ${res.status})`;
+    const err: any = new Error(errMsg);
+    err.status = res.status;
+    err.response = { status: res.status, data: parsed };
+    throw err;
+  }
+
+  return res.json() as Promise<T>;
 }
 
 export class GoogleDocsService {
   public async getOutlineSource(docId: string, signal: AbortSignal): Promise<OutlineSource> {
-    const auth = await googleAuthService.getClient();
-    const docs = createDocsClient({ version: 'v1', auth });
     const paragraphFields = 'paragraphStyle(headingId,namedStyleType),elements(textRun(content))';
-    const res = await docs.documents.get(
-      {
-        documentId: docId,
-        includeTabsContent: true,
-        fields: `tabs(tabProperties(tabId),documentTab(body(content(paragraph(${paragraphFields})))))`
-      },
-      { timeout: 10_000, retry: false, signal }
-    );
-    const tab = res.data.tabs?.[0];
+    const fields = `tabs(tabProperties(tabId),documentTab(body(content(paragraph(${paragraphFields})))))`;
+    const url = new URL(`https://docs.googleapis.com/v1/documents/${encodeURIComponent(docId)}`);
+    url.searchParams.set('includeTabsContent', 'true');
+    url.searchParams.set('fields', fields);
+
+    const doc = await googleApiGet<GoogleDocsDocument>(url.toString(), {
+      timeoutMs: 10_000,
+      signal
+    });
+    const tab = doc.tabs?.[0];
     const tabId = tab?.tabProperties?.tabId;
     const content = tab?.documentTab?.body?.content;
     if (!tabId || !content) throw new Error('Google Docs did not identify the screenplay tab.');
@@ -57,13 +177,11 @@ export class GoogleDocsService {
     return { tabId, sceneHeadings };
   }
 
-  public async getRawDoc(documentId: string): Promise<docs_v1.Schema$Document> {
+  public async getRawDoc(documentId: string): Promise<GoogleDocsDocument> {
     try {
-      const auth = await googleAuthService.getClient();
-      const docs = createDocsClient({ version: 'v1', auth });
       const cleanId = this.extractDocId(documentId);
-      const res = await docs.documents.get({ documentId: cleanId });
-      return res.data;
+      const url = `https://docs.googleapis.com/v1/documents/${encodeURIComponent(cleanId)}`;
+      return await googleApiGet<GoogleDocsDocument>(url);
     } catch (err: any) {
       if (googleAuthService.isAuthError(err)) {
         await googleAuthService.resetAuth();
@@ -75,14 +193,8 @@ export class GoogleDocsService {
 
   public async getDoc(documentId: string): Promise<GoogleDocResult> {
     try {
-      const auth = await googleAuthService.getClient();
-      const docs = createDocsClient({ version: 'v1', auth });
-
-      // Clean docId if passed as full URL
       const cleanId = this.extractDocId(documentId);
-
-      const res = await docs.documents.get({ documentId: cleanId });
-      const doc = res.data;
+      const doc = await this.getRawDoc(cleanId);
 
       const title = doc.title || 'Untitled Screenplay';
       const revisionId = doc.revisionId || undefined;
@@ -119,9 +231,6 @@ export class GoogleDocsService {
 
   public async listDriveDocs(query?: string): Promise<DriveFileItem[]> {
     try {
-      const auth = await googleAuthService.getClient();
-      const drive = createDriveClient({ version: 'v3', auth });
-
       let q = "mimeType = 'application/vnd.google-apps.document' and trashed = false";
       if (query && query.trim()) {
         const words = query
@@ -135,14 +244,14 @@ export class GoogleDocsService {
         }
       }
 
-      const res = await drive.files.list({
-        q,
-        pageSize: 25,
-        fields: 'files(id, name, modifiedTime, mimeType, iconLink)',
-        orderBy: 'modifiedTime desc'
-      });
+      const url = new URL('https://www.googleapis.com/drive/v3/files');
+      url.searchParams.set('q', q);
+      url.searchParams.set('pageSize', '25');
+      url.searchParams.set('fields', 'files(id, name, modifiedTime, mimeType, iconLink)');
+      url.searchParams.set('orderBy', 'modifiedTime desc');
 
-      const files = res.data.files || [];
+      const data = await googleApiGet<DriveFilesResponse>(url.toString());
+      const files = data.files || [];
       return files.map((f) => ({
         id: f.id || '',
         name: f.name || 'Untitled Document',

@@ -67,7 +67,7 @@ Use **Open File or Text** for Word (`.docx`), PDFs with selectable text, and pla
    ```bash
    export TABLEREAD_GOOGLE_OAUTH_FILE="/absolute/path/to/desktop-client.json"
    npm run build
-   xcrun stapler validate "src-tauri/target/universal-apple-darwin/release/bundle/macos/TableRead Tauri.app"
+   xcrun stapler validate "src-tauri/target/universal-apple-darwin/release/bundle/macos/TableRead.app"
    ```
 
 4. Before sharing, open the resulting app on a clean Mac account. Confirm the app opens, the setup guide appears, Google Drive sign-in works with an allowlisted account, and a short scene generates with that tester's Gemini key. Review [Apple's macOS distribution guide](https://developer.apple.com/macos/distribution/) for signing and notarization.
@@ -76,7 +76,7 @@ A build without a bundled desktop client can still use a client file imported in
 
 ## Build TableRead
 
-TableRead uses Tauri with a bundled Node helper. The installed build is named **TableRead Tauri.app**.
+TableRead is a native Tauri desktop app with no bundled Node runtime. The installed build is named **TableRead.app**.
 
 Build on a Mac with Xcode Command Line Tools, Node, and Rust. Install both Rust targets for a Universal build.
 
@@ -86,8 +86,8 @@ rustup target add x86_64-apple-darwin aarch64-apple-darwin
 npm run build
 ```
 
-Choose a single architecture with `npm run build -- x86_64-apple-darwin` or `npm run build -- aarch64-apple-darwin`. The bundle is written under `src-tauri/target/<target>/release/bundle/macos/` unless `CARGO_TARGET_DIR` overrides the build directory. The script downloads and verifies the bundled Node binaries. Testers do not need to install Node for TableRead.
+Choose a single architecture with `npm run build -- silicon` (`aarch64-apple-darwin`), `npm run build -- intel` (`x86_64-apple-darwin`), or `npm run build -- universal`. The bundle is written under `src-tauri/target/<target>/release/bundle/macos/` unless `CARGO_TARGET_DIR` overrides the build directory. Testers do not need to install Node for TableRead.
 
 TableRead reads settings, credentials, the last document, and cached audio from `~/.tableread`. Use the same `TABLEREAD_GOOGLE_OAUTH_FILE` when testing an upgrade from a build that used a bundled Google client. For an isolated startup check, launch the preview executable with a temporary `HOME` and `TABLEREAD_TAURI_HEADLESS=1`.
 
-PDF export uses the existing `afterwriting` installation.
+PDF export uses the existing `afterwriting` installation (and system Node.js when `afterwriting` runs as a `.js` script).

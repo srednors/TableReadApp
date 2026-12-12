@@ -1,10 +1,4 @@
-import fs from 'node:fs';
-import path from 'node:path';
-import os from 'node:os';
-
-export const CONFIG_DIR = path.join(os.homedir(), '.tableread');
-export const CONFIG_FILE = path.join(CONFIG_DIR, 'config.json');
-
+import { joinPath, platform } from '../../tauri/platform';
 import {
   DEFAULT_DRAMATIST_PROMPT,
   DEFAULT_TTS_PERFORMANCE_PROMPT,
@@ -17,6 +11,14 @@ import {
   DEFAULT_DRAMATIST_THINKING_LEVEL,
   type DramatistThinkingLevel
 } from '../../shared/dramatistThinking';
+
+export function getConfigDir(): string {
+  return joinPath(platform.homeDir(), '.tableread');
+}
+
+export function getConfigFile(): string {
+  return joinPath(getConfigDir(), 'config.json');
+}
 
 export interface AppConfigData {
   geminiApiKey: string;
@@ -76,22 +78,28 @@ const DEFAULT_CONFIG: AppConfigData = {
 
 export class ConfigStore {
   private config: AppConfigData;
+  private writeQueue: Promise<void> = Promise.resolve();
 
   constructor() {
-    this.ensureDir();
-    this.config = this.load();
-  }
-
-  private ensureDir() {
-    if (!fs.existsSync(CONFIG_DIR)) {
-      fs.mkdirSync(CONFIG_DIR, { recursive: true });
+    if (platform.isSync) {
+      this.ensureDirSync();
+      this.config = this.loadSync();
+    } else {
+      this.config = { ...DEFAULT_CONFIG };
     }
   }
 
-  private load(): AppConfigData {
+  private ensureDirSync() {
+    const dir = getConfigDir();
+    if (!platform.existsSync?.(dir)) {
+      platform.mkdirSync?.(dir);
+    }
+  }
+
+  private loadSync(): AppConfigData {
     try {
-      if (fs.existsSync(CONFIG_FILE)) {
-        const raw = fs.readFileSync(CONFIG_FILE, 'utf-8');
+      const raw = platform.readTextSync?.(getConfigFile());
+      if (raw !== null && raw !== undefined) {
         const parsed = JSON.parse(raw);
         return { ...DEFAULT_CONFIG, showSetupOnLaunch: !parsed.geminiApiKey?.trim(), ...parsed };
       }
@@ -101,18 +109,47 @@ export class ConfigStore {
     return { ...DEFAULT_CONFIG };
   }
 
+  public async init(): Promise<void> {
+    try {
+      await platform.mkdir(getConfigDir());
+      const raw = await platform.readText(getConfigFile());
+      if (raw !== null) {
+        const parsed = JSON.parse(raw);
+        this.config = { ...DEFAULT_CONFIG, showSetupOnLaunch: !parsed.geminiApiKey?.trim(), ...parsed };
+        return;
+      }
+    } catch (e) {
+      console.error('Failed to load config, using defaults:', e);
+    }
+    this.config = { ...DEFAULT_CONFIG };
+  }
+
   public get(): AppConfigData {
     return { ...this.config };
   }
 
   public save(updates: Partial<AppConfigData>): AppConfigData {
     this.config = { ...this.config, ...updates };
-    try {
-      fs.writeFileSync(CONFIG_FILE, JSON.stringify(this.config, null, 2), 'utf-8');
-    } catch (e) {
-      console.error('Failed to save config:', e);
+    const serialized = JSON.stringify(this.config, null, 2);
+    if (platform.isSync) {
+      try {
+        this.ensureDirSync();
+        platform.writeTextSync?.(getConfigFile(), serialized);
+      } catch (e) {
+        console.error('Failed to save config:', e);
+      }
+    } else {
+      this.writeQueue = this.writeQueue
+        .then(() => platform.writeText(getConfigFile(), serialized))
+        .catch((e) => console.error('Failed to save config:', e));
     }
     return { ...this.config };
+  }
+
+  public async saveAsync(updates: Partial<AppConfigData>): Promise<AppConfigData> {
+    const updated = this.save(updates);
+    await this.writeQueue;
+    return updated;
   }
 }
 

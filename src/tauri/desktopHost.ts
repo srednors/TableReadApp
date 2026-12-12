@@ -1,26 +1,40 @@
-import { EventEmitter } from 'node:events';
-import { execFile } from 'node:child_process';
-import os from 'node:os';
-import path from 'node:path';
+import { type DialogOptions, platform } from './platform';
 
 type Handler = (event: { sender: WebContents }, ...args: any[]) => unknown;
-type DialogOptions = { title?: string; defaultPath?: string; filters?: { name: string; extensions: string[] }[] };
-type HostCall = (channel: 'save-dialog' | 'open-dialog', options: DialogOptions) => Promise<string | null>;
 
 const handlers = new Map<string, Handler>();
-let requestHost: HostCall;
 export const ipcMain = {
   handle(channel: string, handler: Handler) {
     handlers.set(channel, handler);
   }
 };
 
-export class WebContents extends EventEmitter {
+export class WebContents {
   readonly id = 1;
   private closed = false;
+  private readonly eventListeners = new Map<string, Set<() => void>>();
 
-  constructor(private readonly emitToApp: (channel: string, payload: unknown) => void) {
-    super();
+  constructor(private readonly emitToApp: (channel: string, payload: unknown) => void) {}
+
+  once(eventName: string, listener: () => void) {
+    let set = this.eventListeners.get(eventName);
+    if (!set) {
+      set = new Set();
+      this.eventListeners.set(eventName, set);
+    }
+    set.add(listener);
+  }
+
+  removeListener(eventName: string, listener: () => void) {
+    this.eventListeners.get(eventName)?.delete(listener);
+  }
+
+  private emit(eventName: string) {
+    const listeners = [...(this.eventListeners.get(eventName) ?? [])];
+    this.eventListeners.delete(eventName);
+    for (const listener of listeners) {
+      listener();
+    }
   }
 
   isDestroyed() {
@@ -38,10 +52,6 @@ export class WebContents extends EventEmitter {
   }
 }
 
-export function connectHost(hostCall: HostCall) {
-  requestHost = hostCall;
-}
-
 export function dispatch(channel: string, sender: WebContents, args: unknown[]) {
   const handler = handlers.get(channel);
   if (!handler) throw new Error('Unknown TableRead desktop command.');
@@ -50,33 +60,28 @@ export function dispatch(channel: string, sender: WebContents, args: unknown[]) 
 
 export const dialog = {
   async showSaveDialog(options: DialogOptions) {
-    const filename = await requestHost('save-dialog', options);
+    const filename = await platform.chooseFile('save-dialog', options);
     return { canceled: !filename, filePath: filename ?? undefined };
   },
   async showOpenDialog(options: DialogOptions) {
-    const filename = await requestHost('open-dialog', options);
+    const filename = await platform.chooseFile('open-dialog', options);
     return { canceled: !filename, filePaths: filename ? [filename] : [] };
   }
 };
 
-function open(args: string[]) {
-  return new Promise<void>((resolve, reject) => {
-    execFile('/usr/bin/open', args, { timeout: 10_000 }, (error) => error ? reject(error) : resolve());
-  });
-}
-
 export const shell = {
   openExternal(url: string) {
     if (!['https:', 'http:'].includes(new URL(url).protocol)) throw new Error('Unsupported URL.');
-    return open(['--', url]);
+    return platform.openExternal(url);
   },
   showItemInFolder(filename: string) {
-    void open(['-R', filename]).catch(console.warn);
+    void platform.showItemInFolder(filename).catch(console.warn);
   }
 };
+
 export const app = {
   getPath(name: string) {
     if (name !== 'downloads') throw new Error('Unsupported system folder.');
-    return path.join(os.homedir(), 'Downloads');
+    return platform.downloadsDir();
   }
 };
