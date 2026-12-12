@@ -2,74 +2,34 @@
   "name": "tableread-app",
   "version": "1.0.0",
   "description": "Desktop Screenplay Table Read assistant with Gemini 3.8 Flash TTS",
-  "main": "dist-electron/main.js",
   "type": "module",
   "scripts": {
-    "dev": "vite",
-    "build": "tsc && vite build && electron-builder --universal",
-    "build:dir": "tsc && vite build && electron-builder --dir --universal",
+    "build": "bash scripts/build-tauri.sh",
     "test": "vitest run"
   },
-  "build": {
-    "appId": "com.tableread.app",
-    "productName": "TableRead",
-    "directories": {
-      "output": "release"
-    },
-    "files": [
-      "dist/**/*",
-      "dist-electron/**/*"
-    ],
-    "mac": {
-      "icon": "build/icon.icns",
-      "category": "public.app-category.entertainment",
-      "extendInfo": {
-        "NSAppleEventsUsageDescription": "TableRead uses Google Chrome to clean the original screenplay’s Google Docs outline."
-      },
-      "target": [
-        { "target": "dmg", "arch": ["universal"] },
-        { "target": "zip", "arch": ["universal"] }
-      ],
-      "hardenedRuntime": false,
-      "gatekeeperAssess": false
-    },
-    "dmg": {
-      "contents": [
-        {
-          "x": 130,
-          "y": 220
-        },
-        {
-          "x": 410,
-          "y": 220,
-          "type": "link",
-          "path": "/Applications"
-        }
-      ]
-    }
-  },
   "dependencies": {
-    "fflate": "0.8.2",
-    "google-auth-library": "^9.14.0",
-    "googleapis": "^144.0.0",
-    "lucide-react": "^0.441.0",
-    "react": "^18.3.1",
-    "react-dom": "^18.3.1"
+    "@googleapis/docs": "~3.4.0",
+    "@googleapis/drive": "~12.1.0",
+    "google-auth-library": "^9.14.0"
   },
   "devDependencies": {
+    "@tauri-apps/api": "^2.13.0",
+    "@tauri-apps/cli": "^2.13.0",
     "@types/node": "^22.5.4",
     "@types/react": "^18.3.5",
     "@types/react-dom": "^18.3.0",
     "@vitejs/plugin-react": "^4.3.1",
     "autoprefixer": "^10.4.20",
-    "electron": "^32.0.1",
-    "electron-builder": "^24.13.3",
+    "fflate": "0.8.2",
+    "lucide-react": "^0.441.0",
+    "pdfjs-dist": "~5.7.284",
     "postcss": "^8.4.45",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
     "tailwindcss": "^3.4.11",
     "typescript": "^5.5.4",
     "vite": "^5.4.3",
-    "vite-plugin-electron": "^0.28.7",
-    "vite-plugin-electron-renderer": "^0.14.5",
-    "vitest": "^2.0.5"
+    "vitest": "^2.0.5",
+    "esbuild": "^0.21.5"
   }
 }

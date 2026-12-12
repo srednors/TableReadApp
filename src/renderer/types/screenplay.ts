@@ -24,6 +24,7 @@ export interface ScreenplayElement {
   raw: string;
   clean: string;
   meta?: Partial<CharacterMeta>;
+  sectionHeading?: boolean;
 }
 
 export interface ScreenplayScene {
@@ -48,6 +49,7 @@ export interface ScreenplayChunk {
   elements: ScreenplayElement[];
   rawText: string;
   contentHash: string;
+  narrationOnly?: boolean;
   dramatistText?: string;
   audioPath?: string;
   status: ChunkStatus;
@@ -102,6 +104,8 @@ export interface VoiceSearchResult {
 
 export interface AppConfig {
   geminiApiKey: string;
+  showSetupOnLaunch?: boolean;
+  importAsScreenplay?: boolean;
   dramatistModel: string;
   dramatistThinkingLevel?: DramatistThinkingLevel;
   ttsModel: string;
@@ -152,6 +156,7 @@ export interface ScreenplayDocument {
   title: string;
   author?: string;
   revisionId?: string;
+  source?: 'local';
   ignoreFormatting?: boolean;
   scenes: ScreenplayScene[];
   chunks: ScreenplayChunk[];

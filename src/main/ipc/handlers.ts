@@ -1,4 +1,4 @@
-import { ipcMain, dialog, shell, app, type WebContents } from 'electron';
+import { ipcMain, dialog, shell, app, type WebContents } from '../../tauri/desktopHost';
 import fs from 'node:fs';
 import path from 'node:path';
 import { configStore, AppConfigData } from '../services/configStore';
@@ -409,7 +409,6 @@ export function registerIpcHandlers() {
       filters: [
         { name: 'Audio Files', extensions: ['wav', 'mp3', 'm4a', 'ogg', 'flac', 'webm'] }
       ],
-      properties: ['openFile']
     });
     if (!res.canceled && res.filePaths.length > 0) {
       return {
@@ -425,7 +424,6 @@ export function registerIpcHandlers() {
     const res = await dialog.showOpenDialog({
       title: 'Select Google OAuth credentials.json',
       filters: [{ name: 'JSON', extensions: ['json'] }],
-      properties: ['openFile']
     });
 
     if (!res.canceled && res.filePaths.length > 0) {

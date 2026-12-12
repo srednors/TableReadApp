@@ -124,14 +124,14 @@ describe('UI Component Rendering', () => {
         onToggleDramatizedView: () => {}
       })
     );
-    expect(html).toContain('No Screenplay Loaded');
+    expect(html).toContain('No Document Loaded');
   });
 
   it('renders App without crashing', () => {
     const html = renderToStaticMarkup(React.createElement(App));
     expect(html).toContain('TableRead');
     expect(html).toContain('Scenes &amp; Audio Chunks');
-    expect(html).toContain('No Screenplay Loaded');
+    expect(html).toContain('No Document Loaded');
   });
 
   it('renders VoiceCastingModal with character line counts and sort controls', () => {

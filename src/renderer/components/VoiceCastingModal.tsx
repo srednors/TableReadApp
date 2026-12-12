@@ -29,11 +29,11 @@ import {
 import { VoiceOption, CustomVoice } from '../types/screenplay';
 import { DEFAULT_VOICE_PREVIEW_TEXT, TTS_LANGUAGE_OPTIONS } from '../../shared/constants';
 import { VoicePreviewButton } from './VoicePreviewButton';
-import { bridge } from '../services/electronBridge';
+import { bridge } from '../services/desktopBridge';
 
 const api =
-  typeof window !== 'undefined' && (window as any).electronAPI
-    ? (window as any).electronAPI
+  typeof window !== 'undefined' && (window as any).desktopAPI
+    ? (window as any).desktopAPI
     : bridge;
 
 export const NARRATOR_CAST_KEY = '__NARRATOR__';
@@ -56,6 +56,7 @@ interface VoiceCastingModalProps {
   onAssignVoice: (char: string, voiceId: string, displayName?: string) => void;
   onAutoCast: () => void;
   singleNarratorMode: boolean;
+  narrationOnly?: boolean;
   onToggleSingleNarratorMode: () => void;
   baseLanguage?: string;
   sampleText?: string;
@@ -81,6 +82,7 @@ export const VoiceCastingModal: React.FC<VoiceCastingModalProps> = ({
   onAssignVoice,
   onAutoCast,
   singleNarratorMode,
+  narrationOnly,
   onToggleSingleNarratorMode,
   baseLanguage,
   sampleText,
@@ -548,28 +550,29 @@ export const VoiceCastingModal: React.FC<VoiceCastingModalProps> = ({
         <div className="px-5 py-3.5 border-b border-script-border flex items-center justify-between shrink-0">
           <div className="flex items-center space-x-2.5">
             <Users className="w-5 h-5 text-blue-400" />
-            <h2 className="text-base font-bold text-white">Cast &amp; Voice Assignments</h2>
+            <h2 className="text-base font-bold text-white">{narrationOnly ? 'Narrator Voice' : 'Cast & Voice Assignments'}</h2>
           </div>
 
           <div className="flex items-center gap-4">
-            {/* Compact Single Narrator Mode Toggle */}
-            <div className="flex items-center gap-2 bg-script-card/80 border border-script-border rounded-lg px-3 py-1.5">
-              <span className="text-xs font-medium text-slate-300">Single Narrator Mode</span>
-              <button
-                type="button"
-                onClick={onToggleSingleNarratorMode}
-                title="One voice reads everything (audiobook style)"
-                className={`w-9 h-5 rounded-full transition-colors relative ${
-                  singleNarratorMode ? 'bg-blue-600' : 'bg-slate-700'
-                }`}
-              >
-                <div
-                  className={`w-3.5 h-3.5 rounded-full bg-white transition-transform absolute top-[3px] ${
-                    singleNarratorMode ? 'left-[19px]' : 'left-[3px]'
+            {!narrationOnly && (
+              <div className="flex items-center gap-2 bg-script-card/80 border border-script-border rounded-lg px-3 py-1.5">
+                <span className="text-xs font-medium text-slate-300">Single Narrator Mode</span>
+                <button
+                  type="button"
+                  onClick={onToggleSingleNarratorMode}
+                  title="One voice reads everything (audiobook style)"
+                  className={`w-9 h-5 rounded-full transition-colors relative ${
+                    singleNarratorMode ? 'bg-blue-600' : 'bg-slate-700'
                   }`}
-                />
-              </button>
-            </div>
+                >
+                  <div
+                    className={`w-3.5 h-3.5 rounded-full bg-white transition-transform absolute top-[3px] ${
+                      singleNarratorMode ? 'left-[19px]' : 'left-[3px]'
+                    }`}
+                  />
+                </button>
+              </div>
+            )}
 
             <button
               onClick={onClose}
@@ -1511,7 +1514,7 @@ export const VoiceCastingModal: React.FC<VoiceCastingModalProps> = ({
             {/* Right Header */}
             <div className="p-4 border-b border-script-border flex items-center justify-between gap-2 shrink-0">
               <div className="text-xs font-semibold text-slate-300 uppercase tracking-wider">
-                Cast ({singleNarratorMode ? 1 : characters.length + 1})
+                {narrationOnly ? 'Narrator' : `Cast (${singleNarratorMode ? 1 : characters.length + 1})`}
               </div>
 
               {!singleNarratorMode && (

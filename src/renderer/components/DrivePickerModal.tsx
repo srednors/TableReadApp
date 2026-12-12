@@ -1,14 +1,15 @@
 import React, { useState, useEffect } from 'react';
 import { X, Search, FileText, ExternalLink, Loader2, KeyRound, RotateCcw } from 'lucide-react';
 import { DriveFileItem } from '../types/screenplay';
-import { bridge } from '../services/electronBridge';
+import { bridge } from '../services/desktopBridge';
+import { DocumentTypeCheckbox, type DocumentTypeCheckboxProps } from './DocumentTypeCheckbox';
 
-const api = (typeof window !== 'undefined' && (window as any).electronAPI) ? (window as any).electronAPI : bridge;
+const api = (typeof window !== 'undefined' && (window as any).desktopAPI) ? (window as any).desktopAPI : bridge;
 
-interface DrivePickerModalProps {
+interface DrivePickerModalProps extends DocumentTypeCheckboxProps {
   isOpen: boolean;
   onClose: () => void;
-  onLoadDocId: (docId: string, title: string | undefined, ignoreFormatting: boolean) => Promise<void>;
+  onLoadDocId: (docId: string, title: string | undefined) => Promise<void>;
   isAuthenticated: boolean;
   onLogin: () => Promise<void>;
   onResetAuth?: () => Promise<void>;
@@ -19,13 +20,14 @@ export const DrivePickerModal: React.FC<DrivePickerModalProps> = ({
   isOpen,
   onClose,
   onLoadDocId,
+  isScreenplay,
+  onScreenplayChange,
   isAuthenticated,
   onLogin,
   onResetAuth,
   recentDocs
 }) => {
   const [docUrlInput, setDocUrlInput] = useState('');
-  const [ignoreFormatting, setIgnoreFormatting] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [driveFiles, setDriveFiles] = useState<DriveFileItem[]>([]);
   const [isLoadingFiles, setIsLoadingFiles] = useState(false);
@@ -107,7 +109,7 @@ export const DrivePickerModal: React.FC<DrivePickerModalProps> = ({
     setIsLoadingDoc(true);
     setError(null);
     try {
-      await onLoadDocId(id, title, ignoreFormatting);
+      await onLoadDocId(id, title);
       onClose();
     } catch (err: any) {
       const msg = err.message || '';
@@ -179,25 +181,7 @@ export const DrivePickerModal: React.FC<DrivePickerModalProps> = ({
             </div>
           )}
 
-          <div className="flex items-start gap-2.5">
-            <input
-              id="drive-import-ignore-formatting"
-              type="checkbox"
-              checked={ignoreFormatting}
-              onChange={(e) => setIgnoreFormatting(e.target.checked)}
-              disabled={isLoadingDoc}
-              aria-describedby="drive-import-format-description"
-              className="mt-0.5 h-4 w-4 shrink-0 accent-blue-500 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-400"
-            />
-            <div>
-              <label htmlFor="drive-import-ignore-formatting" className="block text-xs font-semibold text-slate-200">
-                Ignore screenplay formatting
-              </label>
-              <p id="drive-import-format-description" className="text-[11px] text-slate-400 mt-0.5">
-                Import titles, subtitles, headings and normal text as plain text.
-              </p>
-            </div>
-          </div>
+          <DocumentTypeCheckbox isScreenplay={isScreenplay} onScreenplayChange={onScreenplayChange} disabled={isLoadingDoc} />
 
           {/* Direct URL / Doc ID Paste */}
           <form onSubmit={handlePasteSubmit} className="space-y-2">

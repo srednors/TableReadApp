@@ -1,8 +1,8 @@
-import { bridge } from './electronBridge';
+import { bridge } from './desktopBridge';
 
 const api =
-  typeof window !== 'undefined' && (window as any).electronAPI
-    ? (window as any).electronAPI
+  typeof window !== 'undefined' && (window as any).desktopAPI
+    ? (window as any).desktopAPI
     : bridge;
 
 export interface VoicePreviewParams {

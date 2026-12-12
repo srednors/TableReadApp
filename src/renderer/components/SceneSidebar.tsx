@@ -53,6 +53,7 @@ interface ContextMenuState {
 }
 
 function getSectionExcerpt(chunk: ScreenplayChunk): string {
+  if (chunk.elements[0]?.sectionHeading) return chunk.title;
   const firstLine = chunk.rawText.trimStart().split(/[\r\n]/, 1)[0].trim();
   const excerpt = firstLine.split(/\s+/, 6).join(' ');
   return excerpt ? `${excerpt.replace(/[.…]+$/, '')}…` : `Part ${chunk.partNumber}`;
@@ -495,21 +496,23 @@ export const SceneSidebar: React.FC<SceneSidebarProps> = ({
                           onRedoChunk?.(chunk.chunkIndex, e.altKey);
                         }}
                         className="p-1 hover:text-white text-slate-400 rounded hover:bg-slate-700/60 transition-colors"
-                        title="Redo section (Regenerate AI dramatization & audio). Alt-click to redo TTS only."
+                        title={ignoreFormatting ? 'Regenerate audio' : 'Redo section (Regenerate AI dramatization & audio). Alt-click to redo TTS only.'}
                       >
                         <RotateCcw className="w-3 h-3" />
                       </button>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onRefreshChunk?.(chunk.chunkIndex);
-                        }}
-                        className="p-1 hover:text-white text-slate-400 rounded hover:bg-slate-700/60 transition-colors"
-                        title="Refresh this section from Google Doc (discards old cache)"
-                      >
-                        <RefreshCw className="w-3 h-3" />
-                      </button>
+                      {onRefreshChunk && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onRefreshChunk?.(chunk.chunkIndex);
+                          }}
+                          className="p-1 hover:text-white text-slate-400 rounded hover:bg-slate-700/60 transition-colors"
+                          title="Refresh this section from Google Doc (discards old cache)"
+                        >
+                          <RefreshCw className="w-3 h-3" />
+                        </button>
+                      )}
                     </div>
                   </div>
 

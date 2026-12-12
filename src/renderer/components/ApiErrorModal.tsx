@@ -14,9 +14,9 @@ import {
   LogIn
 } from 'lucide-react';
 import { parseApiError, ParsedApiError, formatDuration } from '../services/apiErrorParser';
-import { bridge } from '../services/electronBridge';
+import { bridge } from '../services/desktopBridge';
 
-const api = typeof window !== 'undefined' && (window as any).electronAPI ? (window as any).electronAPI : bridge;
+const api = typeof window !== 'undefined' && (window as any).desktopAPI ? (window as any).desktopAPI : bridge;
 
 interface ApiErrorModalProps {
   error: unknown | null;

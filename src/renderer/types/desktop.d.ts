@@ -14,7 +14,7 @@ import type { LivePricingResult } from '../../shared/livePricing';
 
 declare global {
   interface Window {
-    electronAPI: {
+    desktopAPI: {
       getConfig: () => Promise<AppConfig & { recentDocs?: Array<{ id: string; title: string; lastOpened: string }> }>;
       saveConfig: (updates: Partial<AppConfig>) => Promise<AppConfig>;
       getAuthStatus: () => Promise<{ isAuthenticated: boolean; hasCredentialsConfig: boolean; source: string; credsPath?: string | null }>;

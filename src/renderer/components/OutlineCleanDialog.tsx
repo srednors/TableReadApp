@@ -14,7 +14,7 @@ export function OutlineCleanDialog({ docId, title, onClose }: OutlineCleanDialog
   const [stopping, setStopping] = useState(false);
   const [progress, setProgress] = useState<OutlineCleanProgress>();
   const [result, setResult] = useState<OutlineCleanResult>();
-  const api = window.electronAPI;
+  const api = window.desktopAPI;
   const headingIssues = result?.headingIssues;
 
   useEffect(() => {

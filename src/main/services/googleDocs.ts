@@ -1,4 +1,5 @@
-import { google, docs_v1 } from 'googleapis';
+import { docs as createDocsClient, type docs_v1 } from '@googleapis/docs';
+import { drive as createDriveClient } from '@googleapis/drive';
 import { googleAuthService } from './googleAuth';
 import { DriveFileItem } from '../../renderer/types/screenplay';
 import { normalizeOutlineLabel, type OutlineSource } from './outlineHeadings';
@@ -22,7 +23,7 @@ function paragraphText(paragraph: docs_v1.Schema$Paragraph): string {
 export class GoogleDocsService {
   public async getOutlineSource(docId: string, signal: AbortSignal): Promise<OutlineSource> {
     const auth = await googleAuthService.getClient();
-    const docs = google.docs({ version: 'v1', auth });
+    const docs = createDocsClient({ version: 'v1', auth });
     const paragraphFields = 'paragraphStyle(headingId,namedStyleType),elements(textRun(content))';
     const res = await docs.documents.get(
       {
@@ -59,7 +60,7 @@ export class GoogleDocsService {
   public async getRawDoc(documentId: string): Promise<docs_v1.Schema$Document> {
     try {
       const auth = await googleAuthService.getClient();
-      const docs = google.docs({ version: 'v1', auth });
+      const docs = createDocsClient({ version: 'v1', auth });
       const cleanId = this.extractDocId(documentId);
       const res = await docs.documents.get({ documentId: cleanId });
       return res.data;
@@ -75,7 +76,7 @@ export class GoogleDocsService {
   public async getDoc(documentId: string): Promise<GoogleDocResult> {
     try {
       const auth = await googleAuthService.getClient();
-      const docs = google.docs({ version: 'v1', auth });
+      const docs = createDocsClient({ version: 'v1', auth });
 
       // Clean docId if passed as full URL
       const cleanId = this.extractDocId(documentId);
@@ -119,7 +120,7 @@ export class GoogleDocsService {
   public async listDriveDocs(query?: string): Promise<DriveFileItem[]> {
     try {
       const auth = await googleAuthService.getClient();
-      const drive = google.drive({ version: 'v3', auth });
+      const drive = createDriveClient({ version: 'v3', auth });
 
       let q = "mimeType = 'application/vnd.google-apps.document' and trashed = false";
       if (query && query.trim()) {

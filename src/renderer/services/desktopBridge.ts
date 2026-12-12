@@ -464,6 +464,6 @@ export const browserMockAPI = {
   }
 };
 
-export const bridge = (typeof window !== 'undefined' && window.electronAPI)
-  ? window.electronAPI
+export const bridge = (typeof window !== 'undefined' && window.desktopAPI)
+  ? window.desktopAPI
   : browserMockAPI;

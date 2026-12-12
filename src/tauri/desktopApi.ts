@@ -1,8 +1,8 @@
-import { contextBridge, ipcRenderer } from 'electron';
+import { contextBridge, ipcRenderer } from './rendererHost';
 import type { KindleExportOptions, PdfExportOptions } from '../renderer/types/screenplay';
 import type { OutlineCleanProgress } from '../shared/outlineClean';
 
-export const electronAPI = {
+export const desktopAPI = {
   getConfig: () => ipcRenderer.invoke('config:get'),
   saveConfig: (updates: any) => ipcRenderer.invoke('config:save', updates),
   getAuthStatus: () => ipcRenderer.invoke('auth:status'),
@@ -89,4 +89,4 @@ export const electronAPI = {
   openExternal: (url: string) => ipcRenderer.invoke('shell:openExternal', url)
 };
 
-contextBridge.exposeInMainWorld('electronAPI', electronAPI);
+contextBridge.exposeInMainWorld('desktopAPI', desktopAPI);

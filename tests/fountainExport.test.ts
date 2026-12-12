@@ -2,14 +2,14 @@ import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { docs_v1 } from 'googleapis';
+import type { docs_v1 } from '@googleapis/docs';
 import {
   googleDocToFountain,
   elementsToFountain,
   renderFountainToPdf,
   sanitizePdfFilename
 } from '../src/main/services/fountainExport';
-import { SAMPLE_SCREENPLAY_ELEMENTS } from '../src/renderer/services/sampleScript';
+import { SAMPLE_SCREENPLAY_ELEMENTS, SAMPLE_SCREENPLAY_TITLE } from '../src/renderer/services/sampleScript';
 
 describe('fountainExport', () => {
   it('converts a structured Google Doc to Fountain markup with title page, formatting, lists, and scenes', () => {
@@ -242,12 +242,12 @@ describe('fountainExport', () => {
   });
 
   it('converts sample elements fallback to Fountain and sanitizes filenames', () => {
-    const fountain = elementsToFountain('The Cloister Trial (Sample)', SAMPLE_SCREENPLAY_ELEMENTS);
-    expect(fountain).toContain('Title: THE CLOISTER TRIAL');
-    expect(fountain).toContain('.INT. ANCIENT CLOISTERS - NIGHT #1#');
-    expect(fountain).toContain('.EXT. LIBRARY ROOF - CONTINUOUS #2#');
-    expect(fountain).toContain('@JOSHUA');
-    expect(fountain).toContain('(whispering to himself)');
+    const fountain = elementsToFountain(SAMPLE_SCREENPLAY_TITLE, SAMPLE_SCREENPLAY_ELEMENTS);
+    expect(fountain).toContain('Title: Sample Screenplay');
+    expect(fountain).toContain('.INT. SCENE HEADING - DAY #1#');
+    expect(fountain).toContain('.EXT. ANOTHER SCENE HEADING - NIGHT #2#');
+    expect(fountain).toContain('@CHARACTER');
+    expect(fountain).toContain('(parenthetical)');
     expect(fountain).toContain('>CUT TO:');
 
     expect(sanitizePdfFilename('My / Script: Draft*1')).toBe('My - Script- Draft-1');
@@ -385,7 +385,7 @@ describe('fountainExport', () => {
   });
 
   it('renders Fountain text into a valid PDF file using afterwriting', async () => {
-    const fountain = elementsToFountain('The Cloister Trial', SAMPLE_SCREENPLAY_ELEMENTS);
+    const fountain = elementsToFountain(SAMPLE_SCREENPLAY_TITLE, SAMPLE_SCREENPLAY_ELEMENTS);
     const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tableread-pdf-test-'));
     const outPdf = path.join(outDir, 'test-screenplay.pdf');
 

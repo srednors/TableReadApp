@@ -13,11 +13,12 @@ import {
   partitionScenesIntoChunks,
   buildPromptText,
   simpleHash,
-  parseGoogleDocElements,
   getOpeningAuthorCredit,
   computeCharacterDialogueFrequencies
 } from './services/parser';
-import { SAMPLE_SCREENPLAY_ELEMENTS } from './services/sampleScript';
+import { asNarrationChunk, buildImportedDocument } from './services/documentImport';
+import { readLocalDocument, readLocalText } from './services/localDocument';
+import { SAMPLE_SCREENPLAY_ELEMENTS, SAMPLE_SCREENPLAY_TITLE } from './services/sampleScript';
 
 import { Header } from './components/Header';
 import { SceneSidebar } from './components/SceneSidebar';
@@ -25,11 +26,13 @@ import { ScriptReader } from './components/ScriptReader';
 import { AudioPlayerBar } from './components/AudioPlayerBar';
 import { VoiceCastingModal } from './components/VoiceCastingModal';
 import { DrivePickerModal } from './components/DrivePickerModal';
+import { LocalDocumentDialog } from './components/LocalDocumentDialog';
+import { SetupDialog } from './components/SetupDialog';
 import { SettingsModal } from './components/SettingsModal';
 import { ApiErrorModal } from './components/ApiErrorModal';
 import { ScreenplayExportDialog } from './components/ScreenplayExportDialog';
 import { OutlineCleanDialog } from './components/OutlineCleanDialog';
-import { bridge } from './services/electronBridge';
+import { bridge } from './services/desktopBridge';
 import { estimateDocumentCost } from './services/costEstimator';
 import type { LivePricingResult } from '../shared/livePricing';
 import { summarizeScreenplayRuntime } from './services/screenplayRuntime';
@@ -41,38 +44,10 @@ import {
   sleepCancellable
 } from './services/batchPacer';
 
-const api = (typeof window !== 'undefined' && (window as any).electronAPI) ? (window as any).electronAPI : bridge;
-const desktopAudio = typeof window !== 'undefined' ? window.electronAPI : undefined;
+const api = (typeof window !== 'undefined' && (window as any).desktopAPI) ? (window as any).desktopAPI : bridge;
+const desktopAudio = typeof window !== 'undefined' ? window.desktopAPI : undefined;
 
-function buildGoogleDocument(
-  doc: Awaited<ReturnType<Window['electronAPI']['getDoc']>>,
-  fallbackTitle: string,
-  ignoreFormatting = false
-): ScreenplayDocument {
-  const { processed, characters, parsedTitle, parsedAuthor } = parseGoogleDocElements(doc.elements, doc.title, ignoreFormatting);
-  const title = parsedTitle || doc.title || fallbackTitle;
-  const scenes = partitionIntoScenes(processed);
-  const chunks = partitionScenesIntoChunks(scenes, title);
-
-  if (ignoreFormatting) {
-    // The same text can produce different speech when interpreted as a screenplay.
-    for (const chunk of chunks) {
-      chunk.contentHash = simpleHash(`plain-text:${chunk.rawText}`);
-    }
-  }
-
-  return {
-    id: doc.id,
-    title,
-    author: parsedAuthor,
-    revisionId: doc.revisionId,
-    ignoreFormatting,
-    scenes,
-    chunks,
-    characters,
-    totalChars: chunks.reduce((count, chunk) => count + chunk.charCount, 0)
-  };
-}
+const DOCUMENT_NARRATION_PROMPT = 'Read the document verbatim in a clear, natural narrator voice. Pause briefly between headings and paragraphs.';
 
 /**
  * Runs the Google OAuth login flow and invokes `onSuccess` only when it is callable,
@@ -130,6 +105,8 @@ export const App: React.FC = () => {
 
   // Document & Script State
   const [currentDoc, setCurrentDoc] = useState<ScreenplayDocument | null>(null);
+  const hasGoogleDoc = !!currentDoc && currentDoc.source !== 'local' && !currentDoc.id.startsWith('sample_');
+  const importAsScreenplay = config.importAsScreenplay ?? true;
   const [chunks, setChunks] = useState<ScreenplayChunk[]>([]);
   const [activeChunkIndex, setActiveChunkIndex] = useState<number>(0);
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -161,9 +138,11 @@ export const App: React.FC = () => {
 
   // Modal Visibility State
   const [isDriveModalOpen, setIsDriveModalOpen] = useState(false);
+  const [isLocalDocumentOpen, setIsLocalDocumentOpen] = useState(false);
   const [isScreenplayExportDialogOpen, setIsScreenplayExportDialogOpen] = useState(false);
   const [isOutlineCleanDialogOpen, setIsOutlineCleanDialogOpen] = useState(false);
   const [isCastModalOpen, setIsCastModalOpen] = useState(false);
+  const [isSetupOpen, setIsSetupOpen] = useState(false);
   const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(false);
   const [isErrorModalOpen, setIsErrorModalOpen] = useState(false);
   const [activeError, setActiveError] = useState<unknown | null>(null);
@@ -173,7 +152,7 @@ export const App: React.FC = () => {
   const documentCost = useMemo(() => {
     if (!currentDoc?.chunks?.length) return null;
     return estimateDocumentCost(currentDoc.chunks, {
-      dramatistModel: config.dramatistModel,
+      dramatistModel: currentDoc.ignoreFormatting ? 'bypass' : config.dramatistModel,
       dramatistThinkingLevel: config.dramatistThinkingLevel,
       ttsModel: config.ttsModel,
       currency: config.costCurrency || 'GBP',
@@ -181,6 +160,7 @@ export const App: React.FC = () => {
     });
   }, [
     currentDoc?.chunks,
+    currentDoc?.ignoreFormatting,
     livePrices,
     config.dramatistModel,
     config.dramatistThinkingLevel,
@@ -224,6 +204,7 @@ export const App: React.FC = () => {
     const initApp = async () => {
       const cfg = await loadAppConfig();
       await checkAuthStatus();
+      if (window.desktopAPI && cfg.showSetupOnLaunch) setIsSetupOpen(true);
       await loadVoices();
       await restoreLastDocumentOrSample(cfg);
     };
@@ -278,13 +259,14 @@ export const App: React.FC = () => {
   // Helper to compute chunk cache hashes
   const getChunkHashes = (chunk: ScreenplayChunk, currentConfig: AppConfig) => {
     const contentHash = chunk.contentHash || simpleHash(chunk.rawText);
-    const dramatistHash = simpleHash(contentHash + (currentConfig.dramatistSystemPrompt || ''));
+    const narrationOnly = chunk.narrationOnly;
+    const dramatistHash = narrationOnly ? contentHash : simpleHash(contentHash + (currentConfig.dramatistSystemPrompt || ''));
     const audioHash = simpleHash(
       dramatistHash +
-      (currentConfig.ttsPerformancePrompt || '') +
-      JSON.stringify(currentConfig.voiceAssignments || {}) +
+      (narrationOnly ? DOCUMENT_NARRATION_PROMPT : currentConfig.ttsPerformancePrompt || '') +
+      (narrationOnly ? '{}' : JSON.stringify(currentConfig.voiceAssignments || {})) +
       (currentConfig.narratorVoice || 'Puck') +
-      (currentConfig.singleNarratorMode ? 'single' : 'multi') +
+      (narrationOnly || currentConfig.singleNarratorMode ? 'single' : 'multi') +
       (currentConfig.baseLanguage || 'en-GB') +
       JSON.stringify(currentConfig.customVoices || [])
     );
@@ -339,7 +321,7 @@ export const App: React.FC = () => {
       chunksList.map(async (c) => {
         const { dramatistHash, audioHash } = getChunkHashes(c, currentConfig);
         const hasAudio = await api.hasAudio(audioHash);
-        const cachedDramatist = await api.getDramatistText(dramatistHash);
+        const cachedDramatist = c.narrationOnly ? undefined : await api.getDramatistText(dramatistHash);
         return {
           ...c,
           dramatistText: cachedDramatist || c.dramatistText,
@@ -360,13 +342,13 @@ export const App: React.FC = () => {
 
     const { processed, characters } = preProcessElements(rawElements);
     const scenes = partitionIntoScenes(processed);
-    const scriptChunks = partitionScenesIntoChunks(scenes, 'The Cloister Trial');
+    const scriptChunks = partitionScenesIntoChunks(scenes, SAMPLE_SCREENPLAY_TITLE);
 
     const withCache = await refreshChunksCacheStatus(scriptChunks, activeConfig);
 
     const doc: ScreenplayDocument = {
-      id: 'sample_cloister_trial',
-      title: 'The Cloister Trial (Sample)',
+      id: 'sample_screenplay',
+      title: SAMPLE_SCREENPLAY_TITLE,
       scenes,
       chunks: withCache,
       characters,
@@ -391,7 +373,8 @@ export const App: React.FC = () => {
     try {
       const lastDoc = await api.getLastDocument();
       if (lastDoc && lastDoc.chunks && lastDoc.chunks.length > 0) {
-        const withCache = await refreshChunksCacheStatus(lastDoc.chunks, activeConfig);
+        const restoredChunks = lastDoc.ignoreFormatting ? lastDoc.chunks.map(asNarrationChunk) : lastDoc.chunks;
+        const withCache = await refreshChunksCacheStatus(restoredChunks, activeConfig);
         const restoredDoc: ScreenplayDocument = {
           ...lastDoc,
           chunks: withCache
@@ -409,23 +392,48 @@ export const App: React.FC = () => {
     await loadSampleScript(activeConfig);
   };
 
-  // Load Google Doc by ID or URL
-  const loadGoogleDoc = async (docIdOrUrl: string, titleHint: string | undefined, ignoreFormatting: boolean) => {
-    const res = await api.getDoc(docIdOrUrl);
-    const newDoc = buildGoogleDocument(res, titleHint || 'Untitled Screenplay', ignoreFormatting);
+  const setDocumentImportMode = (checked: boolean) => {
+    setConfig((previous) => ({ ...previous, importAsScreenplay: checked }));
+    void api.saveConfig({ importAsScreenplay: checked }).catch(showError);
+  };
+
+  const openImportedDocument = async (newDoc: ScreenplayDocument) => {
+    if (!newDoc.chunks.length) throw new Error('This document has no readable text.');
     newDoc.chunks = await refreshChunksCacheStatus(newDoc.chunks, config);
 
-    setCurrentDoc(newDoc);
-    setChunks(newDoc.chunks);
-    setActiveChunkIndex(0);
-    setPlayingChunkIndex(null);
     pauseAudio();
+    cancelGenerationRef.current = true;
+    lookaheadRunIdRef.current++;
     batchRunIdRef.current++;
     batchAbortRef.current?.abort();
     batchAbortRef.current = null;
     setBatchState(INITIAL_BATCH_STATE);
+    setCurrentDoc(newDoc);
+    setChunks(newDoc.chunks);
+    setActiveChunkIndex(0);
+    setPlayingChunkIndex(null);
+    setShowDramatizedView(false);
+    setScreenplayExportSuccess(false);
 
     await api.saveLastDocument(newDoc);
+  };
+
+  const loadLocalDocument = async (input: File | string) => {
+    const elements = typeof input === 'string'
+      ? readLocalText(input, importAsScreenplay)
+      : await readLocalDocument(input, importAsScreenplay);
+    const title = typeof input === 'string'
+      ? 'Pasted Text'
+      : input.name.replace(/\.(docx|pdf|txt)$/i, '') || 'Untitled Document';
+    const doc = buildImportedDocument({ id: `local_${crypto.randomUUID()}`, source: 'local', title, elements }, title, !importAsScreenplay);
+    await openImportedDocument(doc);
+  };
+
+  // Load Google Doc by ID or URL
+  const loadGoogleDoc = async (docIdOrUrl: string, titleHint?: string) => {
+    const res = await api.getDoc(docIdOrUrl);
+    const newDoc = buildImportedDocument(res, titleHint || 'Untitled Document', !importAsScreenplay);
+    await openImportedDocument(newDoc);
 
     // Update recent docs history
     const updatedRecents = [
@@ -438,8 +446,8 @@ export const App: React.FC = () => {
 
   // Refresh current Google Doc (or sample script)
   const handleRefreshDoc = async () => {
-    if (!currentDoc) return;
-    if (currentDoc.id.startsWith('sample_')) {
+    if (!currentDoc || currentDoc.source === 'local') return;
+    if (!hasGoogleDoc) {
       await loadSampleScript();
       return;
     }
@@ -456,7 +464,7 @@ export const App: React.FC = () => {
     setIsRefreshing(true);
     try {
       const res = await api.getDoc(currentDoc.id);
-      const updatedDoc = buildGoogleDocument(res, currentDoc.title, currentDoc.ignoreFormatting);
+      const updatedDoc = buildImportedDocument(res, currentDoc.title, currentDoc.ignoreFormatting);
       updatedDoc.chunks = await refreshChunksCacheStatus(updatedDoc.chunks, config);
 
       setCurrentDoc(updatedDoc);
@@ -484,7 +492,7 @@ export const App: React.FC = () => {
     setIsExportingScreenplay(true);
     setScreenplayExportSuccess(false);
     try {
-      if (format === 'pdf' && !currentDoc.id.startsWith('sample_')) {
+      if (format === 'pdf' && hasGoogleDoc) {
         const currentAuth = await checkAuthStatus();
         if (!currentAuth.isAuthenticated) {
           showError(
@@ -506,7 +514,7 @@ export const App: React.FC = () => {
       };
       const res = format === 'kindle'
         ? await api.exportKindle({ ...options, author })
-        : await api.exportPdf({ ...options, docId: currentDoc.id });
+        : await api.exportPdf({ ...options, docId: hasGoogleDoc ? currentDoc.id : undefined });
 
       if (res?.success && !res.canceled) {
         setScreenplayExportSuccess(true);
@@ -564,7 +572,7 @@ export const App: React.FC = () => {
     // 1. Check if audio is already cached
     const existingUrl = await api.getAudioUrl(audioHash);
     if (existingUrl) {
-      if (!chunk.dramatistText) {
+      if (!chunk.narrationOnly && !chunk.dramatistText) {
         const cachedDramatist = await api.getDramatistText(dramatistHash);
         if (cachedDramatist) {
           setChunks((prev) =>
@@ -596,7 +604,7 @@ export const App: React.FC = () => {
           const prevHashes = getChunkHashes(prevChunk, config);
           const prevText =
             prevChunk.dramatistText ||
-            (await api.getDramatistText(prevHashes.dramatistHash)) ||
+            (!chunk.narrationOnly && await api.getDramatistText(prevHashes.dramatistHash)) ||
             prevChunk.rawText;
           continuity = {
             prevAudioHash: prevHashes.audioHash,
@@ -607,7 +615,7 @@ export const App: React.FC = () => {
       }
 
       // 3. Stage 1: Dramatize text if not already cached/set
-      let dramatizedText = chunk.dramatistText;
+      let dramatizedText = chunk.narrationOnly ? chunk.rawText : chunk.dramatistText;
       if (!dramatizedText) {
         const cachedDramatist = await api.getDramatistText(dramatistHash);
         if (cachedDramatist) {
@@ -642,7 +650,7 @@ export const App: React.FC = () => {
       setChunks((prev) =>
         prev.map((c, i) =>
           i === chunkIndex
-            ? { ...c, status: 'generating_tts', dramatistText: dramatizedText }
+            ? { ...c, status: 'generating_tts', dramatistText: chunk.narrationOnly ? undefined : dramatizedText }
             : c
         )
       );
@@ -654,9 +662,9 @@ export const App: React.FC = () => {
         contentHash,
         dramatistHash,
         narratorVoice: config.narratorVoice,
-        characterVoices: config.voiceAssignments,
-        singleNarratorMode: config.singleNarratorMode,
-        customPerformancePrompt: config.ttsPerformancePrompt,
+        characterVoices: chunk.narrationOnly ? {} : config.voiceAssignments,
+        singleNarratorMode: chunk.narrationOnly || config.singleNarratorMode,
+        customPerformancePrompt: chunk.narrationOnly ? DOCUMENT_NARRATION_PROMPT : config.ttsPerformancePrompt,
         baseLanguage: config.baseLanguage || 'en-GB',
         elements: chunk.elements,
         isLookahead,
@@ -670,7 +678,7 @@ export const App: React.FC = () => {
       setChunks((prev) =>
         prev.map((c, i) =>
           i === chunkIndex
-            ? { ...c, status: 'cached', audioPath: res.audioPath, dramatistText: dramatizedText }
+            ? { ...c, status: 'cached', audioPath: res.audioPath, dramatistText: chunk.narrationOnly ? undefined : dramatizedText }
             : c
         )
       );
@@ -709,7 +717,7 @@ export const App: React.FC = () => {
     const { dramatistHash, audioHash } = getChunkHashes(chunk, config);
     await api.invalidateChunk({
       audioHash,
-      dramatistHash: ttsOnly ? undefined : dramatistHash
+      dramatistHash: ttsOnly || chunk.narrationOnly ? undefined : dramatistHash
     });
     setChunks((prev) =>
       prev.map((c, i) =>
@@ -731,7 +739,7 @@ export const App: React.FC = () => {
     const chunk = chunks[chunkIndex];
     if (!chunk) return;
 
-    if (!currentDoc || currentDoc.id.startsWith('sample_')) {
+    if (!currentDoc || !hasGoogleDoc) {
       const { dramatistHash, audioHash } = getChunkHashes(chunk, config);
       await api.invalidateChunk({ audioHash, dramatistHash });
       setChunks((prev) =>
@@ -754,7 +762,7 @@ export const App: React.FC = () => {
     setIsRefreshing(true);
     try {
       const res = await api.getDoc(currentDoc.id);
-      const updatedDoc = buildGoogleDocument(res, currentDoc.title, currentDoc.ignoreFormatting);
+      const updatedDoc = buildImportedDocument(res, currentDoc.title, currentDoc.ignoreFormatting);
 
       const oldHashes = getChunkHashes(chunk, config);
       await api.invalidateChunk({ audioHash: oldHashes.audioHash, dramatistHash: oldHashes.dramatistHash });
@@ -1413,18 +1421,20 @@ export const App: React.FC = () => {
         scriptTitle={currentDoc?.title || ''}
         isRefreshing={isRefreshing}
         onRefresh={handleRefreshDoc}
-        onCleanOutline={api.cleanOutline ? () => setIsOutlineCleanDialogOpen(true) : undefined}
+        onCleanOutline={api.cleanOutline && !currentDoc?.ignoreFormatting ? () => setIsOutlineCleanDialogOpen(true) : undefined}
         onExportScreenplay={() => setIsScreenplayExportDialogOpen(true)}
         isExportingScreenplay={isExportingScreenplay}
         screenplayExportSuccess={screenplayExportSuccess}
         onOpenDriveModal={() => setIsDriveModalOpen(true)}
+        onOpenLocalDocument={() => setIsLocalDocumentOpen(true)}
         onOpenCastModal={() => setIsCastModalOpen(true)}
         onOpenSettingsModal={() => setIsSettingsModalOpen(true)}
         onLoadSample={() => loadSampleScript()}
         isAuthenticated={authStatus.isAuthenticated}
         onLogin={() => handleGoogleLogin()}
         isLoggingIn={isLoggingIn}
-        hasGoogleDoc={!!currentDoc && !currentDoc.id.startsWith('sample_')}
+        hasGoogleDoc={hasGoogleDoc}
+        narrationOnly={currentDoc?.ignoreFormatting}
         hasDocument={!!currentDoc}
         showCostEstimates={config.showCostEstimates ?? true}
         totalCostFormatted={documentCost?.formatted}
@@ -1451,7 +1461,7 @@ export const App: React.FC = () => {
           onSelectChunk={selectChunk}
           onPlayChunk={playChunk}
           onRedoChunk={handleRedoChunk}
-          onRefreshChunk={handleRefreshChunk}
+          onRefreshChunk={currentDoc?.source === 'local' ? undefined : handleRefreshChunk}
           onCancelChunk={handleCancelGeneration}
           batchState={batchState}
           onStartBatchProcess={handleStartBatchProcess}
@@ -1475,13 +1485,14 @@ export const App: React.FC = () => {
           onSelectChunk={selectChunk}
           onPlayChunk={playChunk}
           onRedoChunk={handleRedoChunk}
-          onRefreshChunk={handleRefreshChunk}
+          onRefreshChunk={currentDoc?.source === 'local' ? undefined : handleRefreshChunk}
           onCancelChunk={handleCancelGeneration}
           showDramatizedView={showDramatizedView}
           onToggleDramatizedView={() => setShowDramatizedView(!showDramatizedView)}
           showCostEstimates={config.showCostEstimates ?? true}
           costCurrency={config.costCurrency || 'GBP'}
-          dramatistModel={config.dramatistModel}
+          dramatistModel={currentDoc?.ignoreFormatting ? 'bypass' : config.dramatistModel}
+          narrationOnly={currentDoc?.ignoreFormatting}
           dramatistThinkingLevel={config.dramatistThinkingLevel}
           livePrices={livePrices}
           ttsModel={config.ttsModel}
@@ -1538,10 +1549,21 @@ export const App: React.FC = () => {
         />
       )}
 
+      {isLocalDocumentOpen && (
+        <LocalDocumentDialog
+          isScreenplay={importAsScreenplay}
+          onScreenplayChange={setDocumentImportMode}
+          onLoad={loadLocalDocument}
+          onClose={() => setIsLocalDocumentOpen(false)}
+        />
+      )}
+
       <DrivePickerModal
         isOpen={isDriveModalOpen}
         onClose={() => setIsDriveModalOpen(false)}
         onLoadDocId={loadGoogleDoc}
+        isScreenplay={importAsScreenplay}
+        onScreenplayChange={setDocumentImportMode}
         isAuthenticated={authStatus.isAuthenticated}
         onLogin={() => handleGoogleLogin()}
         onResetAuth={handleResetGoogleAuth}
@@ -1566,7 +1588,8 @@ export const App: React.FC = () => {
         voiceLabels={config.voiceLabels}
         onAssignVoice={handleAssignVoice}
         onAutoCast={handleAutoCast}
-        singleNarratorMode={config.singleNarratorMode}
+        singleNarratorMode={!!currentDoc?.ignoreFormatting || config.singleNarratorMode}
+        narrationOnly={currentDoc?.ignoreFormatting}
         onToggleSingleNarratorMode={handleToggleSingleNarratorMode}
         baseLanguage={config.baseLanguage}
         sampleText={config.voicePreviewSampleText}
@@ -1592,9 +1615,27 @@ export const App: React.FC = () => {
         }}
       />
 
+      {isSetupOpen && (
+        <SetupDialog
+          config={config}
+          authStatus={authStatus}
+          refreshAuth={checkAuthStatus}
+          saveConfig={async (updates) => {
+            const saved = await api.saveConfig(updates);
+            setConfig(saved);
+            if (updates.geminiApiKey) void loadVoices();
+          }}
+          onClose={() => setIsSetupOpen(false)}
+        />
+      )}
+
       <SettingsModal
         isOpen={isSettingsModalOpen}
         onClose={() => setIsSettingsModalOpen(false)}
+        onOpenSetup={() => {
+          setIsSettingsModalOpen(false);
+          setIsSetupOpen(true);
+        }}
         config={config}
         onSaveConfig={async (updates) => {
           const saved = await api.saveConfig(updates);

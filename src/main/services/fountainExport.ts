@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { docs_v1 } from 'googleapis';
+import type { docs_v1 } from '@googleapis/docs';
 import { smartenQuotes, type OpenQuotes } from './smartQuotes';
 
 export const DEFAULT_AFTERWRITING_CONFIG = {
@@ -650,9 +650,6 @@ export function resolveAfterwritingBinary(): { execPath: string; argsPrefix: str
       }
       if (resolved.endsWith('.js')) {
         const env: NodeJS.ProcessEnv = { ...process.env };
-        if (process.versions?.electron) {
-          env.ELECTRON_RUN_AS_NODE = '1';
-        }
         return {
           execPath: process.execPath,
           argsPrefix: [resolved],

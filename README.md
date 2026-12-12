@@ -40,18 +40,6 @@ cd "TableReadApp"
 npm install
 ```
 
-### 2. Run in Development Mode
-
-```bash
-npm run dev
-```
-
-### 3. Build Desktop Application
-
-```bash
-npm run build
-```
-
 ### Clean a Google Docs Outline
 
 On macOS, open the screenplay in Google Chrome with editing access and expand the outline of its first document tab. In Chrome, turn on **View → Developer → Allow JavaScript from Apple Events**. The first time you run the cleaner, macOS may ask whether TableRead can control Chrome.
@@ -60,7 +48,46 @@ Load the same screenplay in TableRead and click **Clean Outline**. TableRead che
 
 ---
 
-## Configuration
+## First-run setup
 
-1. **Gemini API Key**: Open Settings (gear icon) and paste your API key from [Google AI Studio](https://aistudio.google.com/). Keys linked to your Google AI Pro account use your subscription baseline quotas.
-2. **Google Drive Access**: If not already configured, click "Connect Drive" or place your `credentials.json` in `~/.tableread/credentials/`.
+TableRead opens the setup guide on a fresh install. Create or copy a key in Google AI Studio, paste it into TableRead, then sign in to Google Drive. The key check lists available models. Audio and script processing run only when requested and use the tester's own Gemini project. A billing-enabled Gemini project is required when making the app available to users in the UK, EEA, or Switzerland. See [Google's Gemini API terms](https://ai.google.dev/gemini-api/terms).
+
+Open the guide again from **Settings → Open setup guide**. To replay the automatic launch, quit TableRead, set `"showSetupOnLaunch": true` in `~/.tableread/config.json`, then reopen the app. Completing or deferring setup sets it to `false`. Existing installs with a saved key keep their normal launch unless they enable the flag.
+
+## Open a document
+
+Use **Open File or Text** for Word (`.docx`), PDFs with selectable text, and plain-text (`.txt`) files, or to paste text directly. Use **Google Drive** to open a Google Doc. Both dialogs share the **This document is a screenplay** checkbox. Its setting persists across imports and app launches. For regular documents, TableRead uses headings where available and sends the text straight to the narrator.
+
+## Build for beta testers
+
+1. Set up a TableRead Google Cloud project once. Enable the Google Drive and Google Docs APIs. Configure Google Auth Platform for **External** users, add each tester's Google account under **Test users**, and download a **Desktop app** OAuth client JSON. External testing grants generally need renewing after seven days. See [Google's OAuth testing rules](https://developers.google.com/identity/protocols/oauth2/production-readiness/overview).
+2. Keep the downloaded JSON outside the checkout. Set `TABLEREAD_GOOGLE_OAUTH_FILE` to its absolute path each time you build a beta. This includes the desktop client configuration in the app so testers can sign in with their own accounts. The client configuration is readable in the bundle and must be for a Desktop app. Keep Gemini keys, Google user tokens, and Apple signing credentials out of the app. Local OAuth client files still take precedence when present.
+3. Install a **Developer ID Application** signing identity and configure [Tauri’s Apple notarization credentials](https://v2.tauri.app/distribute/sign/macos/#notarization). Reuse the same Google client, signing identity, and notarization credentials for subsequent builds.
+
+   ```bash
+   export TABLEREAD_GOOGLE_OAUTH_FILE="/absolute/path/to/desktop-client.json"
+   npm run build
+   xcrun stapler validate "src-tauri/target/universal-apple-darwin/release/bundle/macos/TableRead Tauri.app"
+   ```
+
+4. Before sharing, open the resulting app on a clean Mac account. Confirm the app opens, the setup guide appears, Google Drive sign-in works with an allowlisted account, and a short scene generates with that tester's Gemini key. Review [Apple's macOS distribution guide](https://developer.apple.com/macos/distribution/) for signing and notarization.
+
+A build without a bundled desktop client can still use a client file imported in the guide. Public Drive sign-in with the current broad read scopes needs Google's production verification. See [Google's scope classifications](https://developers.google.com/workspace/docs/api/auth).
+
+## Build TableRead
+
+TableRead uses Tauri with a bundled Node helper. The installed build is named **TableRead Tauri.app**.
+
+Build on a Mac with Xcode Command Line Tools, Node, and Rust. Install both Rust targets for a Universal build.
+
+```bash
+npm ci
+rustup target add x86_64-apple-darwin aarch64-apple-darwin
+npm run build
+```
+
+Choose a single architecture with `npm run build -- x86_64-apple-darwin` or `npm run build -- aarch64-apple-darwin`. The bundle is written under `src-tauri/target/<target>/release/bundle/macos/` unless `CARGO_TARGET_DIR` overrides the build directory. The script downloads and verifies the bundled Node binaries. Testers do not need to install Node for TableRead.
+
+TableRead reads settings, credentials, the last document, and cached audio from `~/.tableread`. Use the same `TABLEREAD_GOOGLE_OAUTH_FILE` when testing an upgrade from a build that used a bundled Google client. For an isolated startup check, launch the preview executable with a temporary `HOME` and `TABLEREAD_TAURI_HEADLESS=1`.
+
+PDF export uses the existing `afterwriting` installation.

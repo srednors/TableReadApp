@@ -16,3 +16,9 @@ config.json
 
 # Sync and tool leftovers
 .rclone-*
+
+# Tauri generated bundles and runtimes
+dist-tauri/
+src-tauri/generated/
+src-tauri/gen/
+src-tauri/target/

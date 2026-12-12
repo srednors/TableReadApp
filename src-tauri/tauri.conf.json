@@ -1,0 +1,43 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "TableRead Tauri",
+  "version": "1.0.0",
+  "identifier": "com.tableread.app.tauri-preview",
+  "build": { "frontendDist": "../dist-tauri" },
+  "app": {
+    "macOSPrivateApi": true,
+    "windows": [
+      {
+        "label": "main",
+        "visible": false,
+        "title": "TableRead",
+        "width": 1280,
+        "height": 850,
+        "minWidth": 960,
+        "minHeight": 650,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true,
+        "trafficLightPosition": { "x": 18, "y": 18 },
+        "backgroundColor": "#121316"
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https:; connect-src 'self' ipc: http://ipc.localhost; media-src asset: http://asset.localhost blob:; worker-src 'self' blob:",
+      "assetProtocol": {
+        "enable": true,
+        "scope": ["$HOME/.tableread/cache/audio/*"]
+      }
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["app"],
+    "icon": ["../build/icon.icns", "../build/icon.png"],
+    "externalBin": ["generated/node"],
+    "resources": {
+      "generated/backend.cjs": "backend.cjs",
+      "generated/node-LICENSE.txt": "node-LICENSE.txt"
+    },
+    "macOS": { "minimumSystemVersion": "12.3", "entitlements": "Entitlements.plist" }
+  }
+}

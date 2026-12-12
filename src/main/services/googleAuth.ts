@@ -2,8 +2,16 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import http from 'node:http';
-import { google } from 'googleapis';
 import { OAuth2Client } from 'google-auth-library';
+
+interface DesktopOAuthClient {
+  client_id: string;
+  client_secret: string;
+  redirect_uris?: string[];
+}
+
+declare const __TABLEREAD_DESKTOP_OAUTH__: DesktopOAuthClient | null;
+const bundledClient = typeof __TABLEREAD_DESKTOP_OAUTH__ === 'undefined' ? null : __TABLEREAD_DESKTOP_OAUTH__;
 
 const SCOPES = [
   'https://www.googleapis.com/auth/documents.readonly',
@@ -60,6 +68,12 @@ export class GoogleAuthService {
     return { credsPath, tokenPath };
   }
 
+  private readOAuthClient(credsPath: string | null): DesktopOAuthClient | null {
+    if (!credsPath) return bundledClient;
+    const credentials = JSON.parse(fs.readFileSync(credsPath, 'utf-8'));
+    return credentials.installed || credentials.web || null;
+  }
+
   public getStatus(): {
     isAuthenticated: boolean;
     hasCredentialsConfig: boolean;
@@ -67,13 +81,13 @@ export class GoogleAuthService {
     credsPath: string | null;
   } {
     const { credsPath, tokenPath } = this.findCredentialsPath();
-    const hasCredentialsConfig = !!credsPath;
-    const isAuthenticated = !!tokenPath;
+    const hasCredentialsConfig = Boolean(credsPath || bundledClient);
+    const isAuthenticated = hasCredentialsConfig && !!tokenPath;
     const source = credsPath
       ? credsPath.includes('.tableread')
         ? 'TableRead App credentials (~/.tableread/credentials/credentials.json)'
         : 'Imported from ScreenplayReader (~/.screenplayReader/credentials/credentials.json)'
-      : 'No credentials.json found';
+      : bundledClient ? 'TableRead Google sign-in' : 'No Google sign-in configuration found';
 
     return { isAuthenticated, hasCredentialsConfig, source, credsPath };
   }
@@ -145,7 +159,7 @@ export class GoogleAuthService {
     }
 
     const { credsPath, tokenPath } = this.findCredentialsPath();
-    if (!credsPath) {
+    if (!credsPath && !bundledClient) {
       throw new Error(
         'Google OAuth credentials.json not found. Please place credentials.json in ~/.tableread/credentials/ or configure it in Settings.'
       );
@@ -157,8 +171,7 @@ export class GoogleAuthService {
       );
     }
 
-    const credsRaw = JSON.parse(fs.readFileSync(credsPath, 'utf-8'));
-    const installed = credsRaw.installed || credsRaw.web;
+    const installed = this.readOAuthClient(credsPath);
     if (!installed) {
       throw new Error('Invalid credentials.json: Missing "installed" or "web" OAuth client configuration.');
     }
@@ -166,7 +179,7 @@ export class GoogleAuthService {
     const { client_id, client_secret, redirect_uris } = installed;
     const redirectUri = redirect_uris?.[0] || 'http://localhost:3849/oauth2callback';
 
-    const client = new google.auth.OAuth2(client_id, client_secret, redirectUri);
+    const client = new OAuth2Client(client_id, client_secret, redirectUri);
 
     try {
       const token = JSON.parse(fs.readFileSync(tokenPath, 'utf-8'));
@@ -204,7 +217,7 @@ export class GoogleAuthService {
     }
 
     let { credsPath } = this.findCredentialsPath();
-    if (!credsPath) {
+    if (!credsPath && !bundledClient) {
       return {
         success: false,
         error: 'Cannot start OAuth flow: credentials.json is missing. Please select your credentials file in Settings.'
@@ -213,7 +226,7 @@ export class GoogleAuthService {
 
     // Ensure credentials.json is copied to TABLE_READ_CREDS if it was in ScreenplayReader
     const localCredsPath = path.join(TABLE_READ_CREDS, 'credentials.json');
-    if (!fs.existsSync(localCredsPath) && fs.existsSync(credsPath)) {
+    if (credsPath && !fs.existsSync(localCredsPath) && fs.existsSync(credsPath)) {
       try {
         fs.copyFileSync(credsPath, localCredsPath);
         credsPath = localCredsPath;
@@ -222,15 +235,14 @@ export class GoogleAuthService {
       }
     }
 
-    const credsRaw = JSON.parse(fs.readFileSync(credsPath, 'utf-8'));
-    const installed = credsRaw.installed || credsRaw.web;
+    const installed = this.readOAuthClient(credsPath);
     if (!installed) {
       return { success: false, error: 'Invalid credentials.json: Missing "installed" or "web" OAuth client configuration.' };
     }
 
     const port = 3849;
     const redirectUri = `http://localhost:${port}/oauth2callback`;
-    const client = new google.auth.OAuth2(installed.client_id, installed.client_secret, redirectUri);
+    const client = new OAuth2Client(installed.client_id, installed.client_secret, redirectUri);
 
     return new Promise((resolve) => {
       let resolved = false;
@@ -360,8 +372,8 @@ export class GoogleAuthService {
         });
 
         // Open in default browser
-        import('electron').then(({ shell }) => {
-          shell.openExternal(authUrl);
+        import('../../tauri/desktopHost').then(({ shell }) => {
+          return shell.openExternal(authUrl);
         }).catch(() => {
           console.log('Authorize URL:', authUrl);
         });

@@ -6,6 +6,7 @@ import {
   Settings,
   FileText,
   FileDown,
+  FileUp,
   Cloud,
   CloudOff,
   Check,
@@ -22,6 +23,8 @@ interface HeaderProps {
   isExportingScreenplay?: boolean;
   screenplayExportSuccess?: boolean;
   onOpenDriveModal: () => void;
+  onOpenLocalDocument?: () => void;
+  narrationOnly?: boolean;
   onOpenCastModal: () => void;
   onOpenSettingsModal: () => void;
   onLoadSample: () => void;
@@ -44,6 +47,8 @@ export const Header: React.FC<HeaderProps> = ({
   isExportingScreenplay = false,
   screenplayExportSuccess = false,
   onOpenDriveModal,
+  onOpenLocalDocument,
+  narrationOnly,
   onOpenCastModal,
   onOpenSettingsModal,
   onLoadSample,
@@ -97,10 +102,11 @@ export const Header: React.FC<HeaderProps> = ({
                 ? 'bg-blue-600/30 text-blue-300 cursor-not-allowed'
                 : 'bg-script-card hover:bg-slate-700 text-slate-200 border border-script-border'
             }`}
+            aria-label={isRefreshing ? 'Checking document' : 'Refresh document'}
             title="Re-read script from Google Docs and update modified scenes"
           >
             <RotateCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin text-blue-400' : ''}`} />
-            <span>{isRefreshing ? 'Checking...' : 'Refresh Doc'}</span>
+            <span className="hidden min-[1150px]:inline">{isRefreshing ? 'Checking...' : 'Refresh Doc'}</span>
           </button>
         )}
 
@@ -109,10 +115,11 @@ export const Header: React.FC<HeaderProps> = ({
             type="button"
             onClick={onCleanOutline}
             className="flex shrink-0 items-center gap-1.5 rounded-md border border-script-border bg-script-card px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-400"
+            aria-label="Clean outline"
             title="Keep Heading 1 entries in the Google Docs outline"
           >
             <ListFilter className="h-3.5 w-3.5" />
-            Clean Outline
+            <span className="hidden min-[1150px]:inline">Clean Outline</span>
           </button>
         )}
 
@@ -127,6 +134,7 @@ export const Header: React.FC<HeaderProps> = ({
                 ? 'bg-emerald-900/50 text-emerald-300 border border-emerald-700/60'
                 : 'bg-script-card hover:bg-slate-700 text-slate-200 border border-script-border'
             }`}
+            aria-label={isExportingScreenplay ? 'Exporting' : screenplayExportSuccess ? 'Export saved' : 'Export'}
             title="Export screenplay as PDF or Kindle EPUB"
           >
             {isExportingScreenplay ? (
@@ -136,7 +144,7 @@ export const Header: React.FC<HeaderProps> = ({
             ) : (
               <FileDown className="w-3.5 h-3.5 text-emerald-400" />
             )}
-            <span>
+            <span className="hidden min-[1150px]:inline">
               {isExportingScreenplay ? 'Exporting…' : screenplayExportSuccess ? 'Export Saved' : 'Export'}
             </span>
           </button>
@@ -147,8 +155,20 @@ export const Header: React.FC<HeaderProps> = ({
           className="flex items-center space-x-1.5 px-3 py-1.5 text-xs font-medium rounded-md bg-blue-600 hover:bg-blue-500 text-white shadow-sm transition-all"
         >
           <FolderOpen className="w-3.5 h-3.5" />
-          <span>Open Screenplay</span>
+          <span>Google Drive</span>
         </button>
+
+        {onOpenLocalDocument && (
+          <button
+            type="button"
+            onClick={onOpenLocalDocument}
+            className="flex shrink-0 items-center gap-1.5 rounded-md border border-script-border bg-script-card px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-400"
+            title="Open a local file or paste text"
+          >
+            <FileUp className="h-3.5 w-3.5" />
+            Open File or Text
+          </button>
+        )}
 
         <button
           onClick={onLoadSample}
@@ -165,7 +185,7 @@ export const Header: React.FC<HeaderProps> = ({
           className="flex items-center space-x-1.5 px-3 py-1.5 text-xs font-medium rounded-md bg-script-card hover:bg-slate-700 text-slate-200 border border-script-border transition-all"
         >
           <Users className="w-3.5 h-3.5 text-blue-400" />
-          <span>Cast & Voices</span>
+          <span>{narrationOnly ? 'Narrator Voice' : 'Cast & Voices'}</span>
         </button>
 
         <button

@@ -20,6 +20,8 @@ import {
 
 export interface AppConfigData {
   geminiApiKey: string;
+  showSetupOnLaunch: boolean;
+  importAsScreenplay: boolean;
   dramatistModel: string;
   dramatistThinkingLevel: DramatistThinkingLevel;
   ttsModel: string;
@@ -46,6 +48,8 @@ export interface AppConfigData {
 
 const DEFAULT_CONFIG: AppConfigData = {
   geminiApiKey: '',
+  showSetupOnLaunch: true,
+  importAsScreenplay: true,
   dramatistModel: 'gemini-3.5-flash-lite',
   dramatistThinkingLevel: DEFAULT_DRAMATIST_THINKING_LEVEL,
   ttsModel: 'gemini-3.8-flash-tts',
@@ -89,7 +93,7 @@ export class ConfigStore {
       if (fs.existsSync(CONFIG_FILE)) {
         const raw = fs.readFileSync(CONFIG_FILE, 'utf-8');
         const parsed = JSON.parse(raw);
-        return { ...DEFAULT_CONFIG, ...parsed };
+        return { ...DEFAULT_CONFIG, showSetupOnLaunch: !parsed.geminiApiKey?.trim(), ...parsed };
       }
     } catch (e) {
       console.error('Failed to load config, using defaults:', e);

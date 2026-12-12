@@ -5,7 +5,9 @@ import {
   partitionScenesIntoChunks,
   simpleHash
 } from '../src/renderer/services/parser';
-import { SAMPLE_SCREENPLAY_ELEMENTS } from '../src/renderer/services/sampleScript';
+import { SAMPLE_SCREENPLAY_ELEMENTS, SAMPLE_SCREENPLAY_TITLE } from '../src/renderer/services/sampleScript';
+import { buildImportedDocument } from '../src/renderer/services/documentImport';
+import { readLocalDocument, readLocalText } from '../src/renderer/services/localDocument';
 import { ScreenplayElementType } from '../src/renderer/types/screenplay';
 
 describe('End-to-End Workflow & Tiered Caching', () => {
@@ -16,19 +18,58 @@ describe('End-to-End Workflow & Tiered Caching', () => {
     }));
 
     const { processed, characters } = preProcessElements(rawElements);
-    expect(characters).toContain('Joshua');
-    expect(characters).toContain('Provost');
-    expect(characters).toContain('Miss Bryce');
+    expect(characters).toEqual(['Character', 'Another Character']);
 
     const scenes = partitionIntoScenes(processed);
     expect(scenes.length).toBe(2); // Sc. 1 (with Title banner), Sc. 2
 
-    const chunks = partitionScenesIntoChunks(scenes, 'The Cloister Trial');
+    const chunks = partitionScenesIntoChunks(scenes, SAMPLE_SCREENPLAY_TITLE);
     expect(chunks.length).toBe(1);
     expect(chunks[0].sceneStart).toBe(1);
     expect(chunks[0].sceneEnd).toBe(2);
-    expect(chunks[0].title).toBe('Sc. 1–2: Interior Ancient Cloisters, night.');
+    expect(chunks[0].title).toBe('Sc. 1–2: Interior Scene Heading, day.');
     expect(chunks[0].elements[0].type).toBe('TITLE');
+  });
+
+  it('chunks regular documents at headings without inferring scenes or rewriting long paragraphs', () => {
+    const longParagraph = 'A long paragraph with words and sentences. '.repeat(180).trim();
+    const source = {
+      id: 'test-doc',
+      title: 'A regular document',
+      elements: [
+        { type: 'HEADING_1', text: 'Background' },
+        { type: 'HEADING_3', text: 'IMPORTANT TERMS' },
+        { type: 'NORMAL_TEXT', text: 'INT. CAFE - DAY appears here as ordinary prose.' },
+        { type: 'NORMAL_TEXT', text: longParagraph }
+      ]
+    };
+    const doc = buildImportedDocument(source, '', true);
+    expect(doc.characters).toEqual([]);
+    expect(doc.scenes.map((section) => section.slugline)).toEqual(['Background', 'IMPORTANT TERMS']);
+    expect(doc.chunks.length).toBeGreaterThan(1);
+    expect(doc.chunks.every((chunk) => chunk.narrationOnly && chunk.charCount <= 3800)).toBe(true);
+    expect(doc.chunks.flatMap((chunk) => chunk.elements).every((element) => element.type === 'ACTION')).toBe(true);
+    expect(doc.chunks.flatMap((chunk) => chunk.elements).map((element) => element.clean).join(' ')).toBe(
+      source.elements.map((element) => element.text).join(' ')
+    );
+    expect(buildImportedDocument(source, '', false).chunks[0].contentHash).not.toBe(doc.chunks[0].contentHash);
+  });
+
+  it('imports UTF-16 text files and preserves pasted paragraph breaks in narrator mode', async () => {
+    const text = 'Notes from the café.\r\n\r\nLine one.\r\nLine two.';
+    const file = new File([Buffer.from('\uFEFF' + text, 'utf16le')], 'Notes.TXT');
+    const paragraphs = await readLocalDocument(file, false);
+    expect(paragraphs).toEqual(readLocalText(text, false));
+    expect(paragraphs.map(({ text }) => text)).toEqual(['Notes from the café.', 'Line one.\nLine two.']);
+  });
+
+  it('recognizes a pasted screenplay cue and keeps wrapped lines in its dialogue', () => {
+    const text = 'INT. STATION - DAY\n\nALICE\n(quietly)\nThe train is late.\nIt was due an hour ago.\n\nShe checks the clock.';
+    const elements = readLocalText(text, true);
+    const document = buildImportedDocument({ id: 'pasted', title: 'Pasted Text', elements }, '');
+    expect(document.characters).toEqual(['Alice']);
+    expect(document.chunks[0].elements.map(({ type }) => type))
+      .toEqual(['SCENE_HEADING', 'CHARACTER', 'PARENTHETICAL', 'DIALOGUE', 'DIALOGUE', 'ACTION']);
   });
 
   it('demonstrates selective cache invalidation when a scene is edited', () => {

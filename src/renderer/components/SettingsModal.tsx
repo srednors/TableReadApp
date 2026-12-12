@@ -34,14 +34,15 @@ import {
 } from '../../shared/dramatistThinking';
 import type { LivePricingResult } from '../../shared/livePricing';
 import { PRICING_CHECKED_ON } from '../services/costEstimator';
-import { bridge } from '../services/electronBridge';
+import { bridge } from '../services/desktopBridge';
 import { VoicePreviewButton } from './VoicePreviewButton';
 
-const api = typeof window !== 'undefined' && (window as any).electronAPI ? (window as any).electronAPI : bridge;
+const api = typeof window !== 'undefined' && (window as any).desktopAPI ? (window as any).desktopAPI : bridge;
 
 interface SettingsModalProps {
   isOpen: boolean;
   onClose: () => void;
+  onOpenSetup: () => void;
   config: AppConfig;
   onSaveConfig: (updates: Partial<AppConfig>) => Promise<void>;
   authStatus: { isAuthenticated: boolean; hasCredentialsConfig: boolean; source: string; credsPath?: string | null };
@@ -57,6 +58,7 @@ interface SettingsModalProps {
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   isOpen,
   onClose,
+  onOpenSetup,
   config,
   onSaveConfig,
   authStatus,
@@ -367,6 +369,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
         {/* Content */}
         <div className="p-6 overflow-y-auto space-y-6">
+          <button
+            type="button"
+            onClick={onOpenSetup}
+            className="rounded-md bg-script-card px-3 py-2 text-sm text-slate-200 hover:bg-slate-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-400"
+          >
+            Open setup guide
+          </button>
           {/* Gemini API Key */}
           <div className="space-y-1.5">
             <label className="text-xs font-semibold text-slate-300 uppercase tracking-wider flex items-center space-x-1.5">
@@ -381,7 +390,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               className="w-full bg-script-bg border border-script-border rounded-md px-3 py-2 text-xs font-mono text-slate-200 focus:outline-none focus:border-blue-500"
             />
             <p className="text-[11px] text-script-muted">
-              Keys from Google AI Studio linked to your Google AI Pro account use your subscription baseline quotas for both LLM rewriting and Gemini 3.8 Flash TTS.
+              Gemini API usage is billed through the Google Cloud project that owns this key.
             </p>
 
             {/* API Key Tier / Plan Selection */}
