@@ -1434,7 +1434,6 @@ export const App: React.FC = () => {
         onLogin={() => handleGoogleLogin()}
         isLoggingIn={isLoggingIn}
         hasGoogleDoc={hasGoogleDoc}
-        narrationOnly={currentDoc?.ignoreFormatting}
         hasDocument={!!currentDoc}
         showCostEstimates={config.showCostEstimates ?? true}
         totalCostFormatted={documentCost?.formatted}

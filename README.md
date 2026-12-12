@@ -9,8 +9,8 @@ A lightweight desktop application for reading and listening to screenplays from 
 - **Google Drive & Docs Direct Integration**:
   - Open Google Docs directly via Google Drive file search or URL paste.
   - Automatic detection of Google OAuth credentials from `~/.screenplayReader/credentials`.
-  - **Live Refresh with Differential Caching**: Make edits in your Google Doc, hit **Refresh Doc**, and only modified scenes are invalidated—unaltered scenes keep their cached audio.
-  - **Clean Outline** keeps Heading 1 entries in the original Google Docs outline.
+  - **Live Refresh with Differential Caching**: Make edits in your Google Doc, hit **Refresh**, and only modified scenes are invalidated—unaltered scenes keep their cached audio.
+  - **Clean** keeps Heading 1 entries in the original Google Docs outline.
 - **Smart Scene Chunking**:
   - Automatically parses screenplays into natural scene chunks (~500–1,500 characters).
   - Automatically splits extra-long scenes at natural action/dialogue boundaries into sub-parts (`Sc. 3a`, `Sc. 3b`).
@@ -44,7 +44,7 @@ npm install
 
 On macOS, open the screenplay in Google Chrome with editing access and expand the outline of its first document tab. In Chrome, turn on **View → Developer → Allow JavaScript from Apple Events**. The first time you run the cleaner, macOS may ask whether TableRead can control Chrome.
 
-Load the same screenplay in TableRead and click **Clean Outline**. TableRead checks the outline against the document’s Heading 1 paragraphs, restores missing scene headings with Google Docs’ **Add to document outline** command, then removes other entries. **Stop** pauses after the current batch. **Retry** checks the document and live outline again. If TableRead cannot verify a scene heading for restoration, use the heading link and restore it in Google Docs before retrying.
+Load the same screenplay in TableRead and click **Clean**. TableRead checks the outline against the document’s Heading 1 paragraphs, restores missing scene headings with Google Docs’ **Add to document outline** command, then removes other entries. **Stop** pauses after the current batch. **Retry** checks the document and live outline again. If TableRead cannot verify a scene heading for restoration, use the heading link and restore it in Google Docs before retrying.
 
 ---
 
@@ -56,7 +56,7 @@ Open the guide again from **Settings → Open setup guide**. To replay the autom
 
 ## Open a document
 
-Use **Open File or Text** for Word (`.docx`), PDFs with selectable text, and plain-text (`.txt`) files, or to paste text directly. Use **Google Drive** to open a Google Doc. Both dialogs share the **This document is a screenplay** checkbox. Its setting persists across imports and app launches. For regular documents, TableRead uses headings where available and sends the text straight to the narrator.
+Use **Open** for Word (`.docx`), PDFs with selectable text, and plain-text (`.txt`) files, or to paste text directly. Use **Google Drive** to open a Google Doc. Both dialogs share the **This document is a screenplay** checkbox. Its setting persists across imports and app launches. For regular documents, TableRead uses headings where available and sends the text straight to the narrator.
 
 ## Build for beta testers
 

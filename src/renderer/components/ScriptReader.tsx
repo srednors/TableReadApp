@@ -146,17 +146,17 @@ export const ScriptReader: React.FC<ScriptReaderProps> = ({
                 key={chunk.id}
                 ref={isActive ? activeChunkRef : null}
                 onClick={() => onSelectChunk(cIdx)}
-                className={`group relative px-6 py-5 rounded-xl transition-all mb-6 cursor-pointer ${
+                className={`group flow-root break-words px-6 py-5 rounded-xl transition-all mb-6 cursor-pointer ${
                   isActive ? 'bg-blue-500/[0.08]' : 'hover:bg-white/[0.02]'
                 } ${narrationOnly ? '' : isActive ? 'border-l-4 border-blue-400' : 'border-l-4 border-transparent'}`}
               >
-                {/* Actions & Cost overlay on hover or active */}
-                <div className="absolute right-4 top-4 flex flex-col items-end space-y-1 z-10">
+                {/* Keep room for the actions even when the buttons are faded out. */}
+                <div className="float-right mb-2 ml-4 flex max-w-full flex-col items-end gap-1 select-none">
                   <div
                     className={`flex items-center space-x-1.5 transition-opacity ${
                       isActive || chunk.status === 'generating_dramatist' || chunk.status === 'generating_tts'
                         ? 'opacity-100'
-                        : 'opacity-0 group-hover:opacity-100'
+                        : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'
                     }`}
                   >
                     {onRefreshChunk && (

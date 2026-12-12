@@ -239,12 +239,12 @@ export const SceneSidebar: React.FC<SceneSidebarProps> = ({
     <aside className="w-80 border-r border-script-border bg-script-panel flex flex-col shrink-0 select-none overflow-hidden">
       {/* Search & Header */}
       <div className="p-3 border-b border-script-border flex flex-col space-y-2">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center space-x-1.5 text-xs font-semibold uppercase tracking-wider text-script-muted">
-            <Layers className="w-3.5 h-3.5" />
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center space-x-1.5 text-xs font-semibold uppercase tracking-wider text-script-muted">
+            <Layers className="w-3.5 h-3.5 shrink-0" />
             <span>{ignoreFormatting ? 'Audio Sections' : 'Scenes & Audio Chunks'}</span>
           </div>
-          <div className="flex items-center space-x-1.5">
+          <div className="flex shrink-0 items-center space-x-1.5 whitespace-nowrap">
             <span className="text-[11px] text-slate-400 bg-script-card px-1.5 py-0.5 rounded border border-script-border font-mono">
               {chunks.length} {chunks.length === 1 ? 'part' : 'parts'}
             </span>

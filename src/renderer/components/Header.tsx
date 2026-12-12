@@ -24,7 +24,6 @@ interface HeaderProps {
   screenplayExportSuccess?: boolean;
   onOpenDriveModal: () => void;
   onOpenLocalDocument?: () => void;
-  narrationOnly?: boolean;
   onOpenCastModal: () => void;
   onOpenSettingsModal: () => void;
   onLoadSample: () => void;
@@ -76,7 +75,6 @@ export function Header({
   screenplayExportSuccess = false,
   onOpenDriveModal,
   onOpenLocalDocument,
-  narrationOnly,
   onOpenCastModal,
   onOpenSettingsModal,
   onLoadSample,
@@ -89,6 +87,9 @@ export function Header({
   totalCostFormatted,
   totalCostTooltip
 }: HeaderProps) {
+  const canRefresh = isAuthenticated && hasGoogleDoc;
+  const canClean = canRefresh && !!onCleanOutline;
+
   return (
     <HeaderRibbon>
       {/* Left: App Brand & Document Title */}
@@ -119,111 +120,108 @@ export function Header({
         </div>
       </div>
 
-      {/* Right: Actions & Tools */}
-      <div className="flex min-h-14 max-w-[calc(100%-min(20rem,38%))] shrink-0 flex-wrap content-center items-center justify-end gap-2 py-2.5 titlebar-no-drag xl:max-w-[calc(100%-26rem)]">
-        {hasGoogleDoc && (
+      <div className="flex max-w-[calc(100%-min(20rem,38%))] shrink-0 items-start gap-2 xl:max-w-[calc(100%-26rem)]">
+        <div className="flex min-h-14 min-w-0 flex-wrap content-center items-center justify-end gap-2 py-2.5 titlebar-no-drag">
           <button
+            onClick={onOpenDriveModal}
+            className="flex items-center space-x-1.5 px-3 py-1.5 text-xs font-medium rounded-md bg-blue-600 hover:bg-blue-500 text-white shadow-sm transition-all"
+          >
+            <FolderOpen className="w-3.5 h-3.5" />
+            <span>Google Drive</span>
+          </button>
+
+          {onOpenLocalDocument && (
+            <button
+              type="button"
+              onClick={onOpenLocalDocument}
+              className="flex shrink-0 items-center gap-1.5 rounded-md border border-script-border bg-script-card px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-400"
+              title="Open a local file or paste text"
+            >
+              <FileUp className="h-3.5 w-3.5" />
+              <span>Open</span>
+            </button>
+          )}
+
+          <button
+            type="button"
             onClick={onRefresh}
-            disabled={isRefreshing}
-            className={`flex items-center space-x-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-all ${
-              isRefreshing
-                ? 'bg-blue-600/30 text-blue-300 cursor-not-allowed'
-                : 'bg-script-card hover:bg-slate-700 text-slate-200 border border-script-border'
-            }`}
-            aria-label={isRefreshing ? 'Checking document' : 'Refresh document'}
-            title="Re-read script from Google Docs and update modified scenes"
+            disabled={!canRefresh || isRefreshing}
+            aria-busy={isRefreshing}
+            className="flex items-center gap-1.5 rounded-md border border-script-border bg-script-card px-3 py-1.5 text-xs font-medium text-slate-200 enabled:hover:bg-slate-700 disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-400"
+            title={!isAuthenticated ? 'Sign in to Google Drive to use Refresh'
+              : !hasGoogleDoc ? 'Open a Google Doc to use Refresh'
+              : 'Re-read from Google Docs and update modified sections'}
           >
             <RotateCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin text-blue-400' : ''}`} />
-            <span>{isRefreshing ? 'Checking...' : 'Refresh Doc'}</span>
+            <span>Refresh</span>
           </button>
-        )}
 
-        {hasGoogleDoc && onCleanOutline && (
           <button
             type="button"
             onClick={onCleanOutline}
-            className="flex shrink-0 items-center gap-1.5 rounded-md border border-script-border bg-script-card px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-400"
-            aria-label="Clean outline"
-            title="Keep Heading 1 entries in the Google Docs outline"
+            disabled={!canClean}
+            className="flex items-center gap-1.5 rounded-md border border-script-border bg-script-card px-3 py-1.5 text-xs font-medium text-slate-200 enabled:hover:bg-slate-700 disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-400"
+            title={!isAuthenticated ? 'Sign in to Google Drive to use Clean'
+              : !canClean ? 'Clean is available for Google Docs opened as screenplays'
+              : 'Keep Heading 1 entries in the Google Docs outline'}
           >
             <ListFilter className="h-3.5 w-3.5" />
-            <span>Clean Outline</span>
+            <span>Clean</span>
           </button>
-        )}
 
-        {(hasDocument || !!scriptTitle) && onExportScreenplay && (
           <button
-            onClick={onExportScreenplay}
-            disabled={isExportingScreenplay}
-            className={`flex items-center space-x-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-all focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-400 ${
-              isExportingScreenplay
-                ? 'bg-emerald-600/30 text-emerald-300 border border-emerald-700/50 cursor-not-allowed'
-                : screenplayExportSuccess
-                ? 'bg-emerald-900/50 text-emerald-300 border border-emerald-700/60'
-                : 'bg-script-card hover:bg-slate-700 text-slate-200 border border-script-border'
-            }`}
-            aria-label={isExportingScreenplay ? 'Exporting' : screenplayExportSuccess ? 'Export saved' : 'Export'}
-            title="Export screenplay as PDF or Kindle EPUB"
+            onClick={onOpenCastModal}
+            className="flex items-center space-x-1.5 px-3 py-1.5 text-xs font-medium rounded-md bg-script-card hover:bg-slate-700 text-slate-200 border border-script-border transition-all"
           >
-            {isExportingScreenplay ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-400" />
-            ) : screenplayExportSuccess ? (
-              <Check className="w-3.5 h-3.5 text-emerald-400" />
-            ) : (
-              <FileDown className="w-3.5 h-3.5 text-emerald-400" />
-            )}
-            <span>
-              {isExportingScreenplay ? 'Exporting…' : screenplayExportSuccess ? 'Export Saved' : 'Export'}
-            </span>
+            <Users className="w-3.5 h-3.5 text-blue-400" />
+            <span>Cast &amp; Voices</span>
           </button>
-        )}
 
-        <button
-          onClick={onOpenDriveModal}
-          className="flex items-center space-x-1.5 px-3 py-1.5 text-xs font-medium rounded-md bg-blue-600 hover:bg-blue-500 text-white shadow-sm transition-all"
-        >
-          <FolderOpen className="w-3.5 h-3.5" />
-          <span>Google Drive</span>
-        </button>
-
-        {onOpenLocalDocument && (
           <button
-            type="button"
-            onClick={onOpenLocalDocument}
-            className="flex shrink-0 items-center gap-1.5 rounded-md border border-script-border bg-script-card px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-400"
-            title="Open a local file or paste text"
+            onClick={onLoadSample}
+            className="px-2.5 py-1.5 text-xs font-medium rounded-md bg-script-card hover:bg-slate-700 text-slate-300 border border-script-border transition-all"
+            title="Load built-in sample screenplay for instant test"
           >
-            <FileUp className="h-3.5 w-3.5" />
-            <span>Open File or Text</span>
+            Sample
           </button>
-        )}
 
-        <button
-          onClick={onLoadSample}
-          className="px-2.5 py-1.5 text-xs font-medium rounded-md bg-script-card hover:bg-slate-700 text-slate-300 border border-script-border transition-all"
-          title="Load built-in sample screenplay for instant test"
-        >
-          Sample
-        </button>
+          {(hasDocument || !!scriptTitle) && onExportScreenplay && (
+            <button
+              onClick={onExportScreenplay}
+              disabled={isExportingScreenplay}
+              className={`flex items-center space-x-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-all focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-400 ${
+                isExportingScreenplay
+                  ? 'bg-emerald-600/30 text-emerald-300 border border-emerald-700/50 cursor-not-allowed'
+                  : screenplayExportSuccess
+                  ? 'bg-emerald-900/50 text-emerald-300 border border-emerald-700/60'
+                  : 'bg-script-card hover:bg-slate-700 text-slate-200 border border-script-border'
+              }`}
+              aria-label={isExportingScreenplay ? 'Exporting' : screenplayExportSuccess ? 'Export saved' : 'Export'}
+              title="Export screenplay as PDF or Kindle EPUB"
+            >
+              {isExportingScreenplay ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-400" />
+              ) : screenplayExportSuccess ? (
+                <Check className="w-3.5 h-3.5 text-emerald-400" />
+              ) : (
+                <FileDown className="w-3.5 h-3.5 text-emerald-400" />
+              )}
+              <span>
+                {isExportingScreenplay ? 'Exporting…' : screenplayExportSuccess ? 'Export Saved' : 'Export'}
+              </span>
+            </button>
+          )}
+        </div>
 
-        <button
-          onClick={onOpenCastModal}
-          className="flex items-center space-x-1.5 px-3 py-1.5 text-xs font-medium rounded-md bg-script-card hover:bg-slate-700 text-slate-200 border border-script-border transition-all"
-        >
-          <Users className="w-3.5 h-3.5 text-blue-400" />
-          <span>{narrationOnly ? 'Narrator Voice' : 'Cast & Voices'}</span>
-        </button>
+        <div className="flex h-14 shrink-0 items-center gap-2 whitespace-nowrap titlebar-no-drag">
+          <button
+            onClick={onOpenSettingsModal}
+            className="p-2 text-slate-300 hover:text-white hover:bg-script-card rounded-md border border-transparent hover:border-script-border transition-all"
+            title="Settings (API Keys, Prompts, OAuth)"
+          >
+            <Settings className="w-4 h-4" />
+          </button>
 
-        <button
-          onClick={onOpenSettingsModal}
-          className="p-2 text-slate-300 hover:text-white hover:bg-script-card rounded-md border border-transparent hover:border-script-border transition-all"
-          title="Settings (API Keys, Prompts, OAuth)"
-        >
-          <Settings className="w-4 h-4" />
-        </button>
-
-        {/* Auth status indicator */}
-        <div className="max-w-full whitespace-nowrap">
           {isAuthenticated ? (
             <span
               className="flex items-center text-[11px] text-emerald-400 bg-emerald-950/40 border border-emerald-800/40 px-2 py-0.5 rounded-full"
