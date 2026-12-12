@@ -1,6 +1,6 @@
 # TableRead - Desktop Screenplay Audio Studio
 
-A lightweight desktop application for reading and listening to screenplays from Google Docs, powered by **Gemini 3.8 Flash TTS** and the **Gemini Flash Dramatist Engine**.
+A lightweight desktop application for reading and listening to screenplays from Google Docs, powered by **Gemini 3.8 Flash TTS** and your choice of **Gemini model** for the Dramatist Engine.
 
 ---
 
@@ -9,17 +9,17 @@ A lightweight desktop application for reading and listening to screenplays from 
 - **Google Drive & Docs Direct Integration**:
   - Open Google Docs directly via Google Drive file search or URL paste.
   - Import Google sign-in credentials in Settings or the setup guide. TableRead stores them in `~/.tableread/credentials`.
-  - **Live Refresh with Differential Caching**: Make edits in your Google Doc, hit **Refresh**, and only modified scenes are invalidated—unaltered scenes keep their cached audio.
-  - **Clean** keeps Heading 1 entries in the original Google Docs outline.
+  - **Live Refresh with Differential Caching**: Make edits in your Google Doc, hit **Refresh**, and only modified scenes are invalidated. Unaltered scenes keep their cached audio.
+  - **Clean** keeps Heading 1 (scene heading) entries in the original Google Docs outline and removes other heading types.
 - **Smart Scene Chunking**:
   - Automatically parses screenplays into natural scene chunks (~500–1,500 characters).
   - Automatically splits extra-long scenes at natural action/dialogue boundaries into sub-parts (`Sc. 3a`, `Sc. 3b`).
 - **Two-Stage Gemini AI Pipeline**:
-  - **Stage 1 (Dramatist Engine)**: Gemini 3.8 / 2.5 Flash turns raw script formatting into spoken audio prose with natural attributions and inline emotional vocal tags (`<laugh>`, `<sigh>`, `<pause>`).
+  - **Stage 1 (Dramatist Engine)**: The Gemini model of your choice turns raw script formatting into spoken audio prose with natural attributions and inline emotional vocal tags (`<laugh>`, `<sigh>`, `<pause>`).
   - **Stage 2 (Gemini 3.8 Flash TTS)**: State-of-the-art studio voice generation with multi-speaker support.
 - **Hybrid Voice Casting**:
   - Auto-detects all characters from script headings.
-  - Assign distinct voices from Gemini's HD prebuilt voice library (Puck, Charon, Fenrir, Orus, Kore, Aoede, Zephyr, Leda) to each character and the Narrator.
+  - Assign distinct voices from Gemini's HD prebuilt voice library to each character and the Narrator.
   - One-click toggle for Single Narrator mode (audiobook style).
 - **Custom Prompts & Direction**:
   - Customize the **Dramatist System Prompt** for script rewriting rules.
